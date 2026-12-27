@@ -1,0 +1,120 @@
+# pi-top rover
+
+Drive a pi-top [4] robot from a phone or tablet, with live video, obstacle
+detection, face recognition and spoken greetings. There is a simulator too, so
+you can try it without a robot.
+
+| Folder | What's in it |
+| --- | --- |
+| `rover/` | The program: `server.py` (web server), `robot.py` (motors, camera, sensors), `faces.py`, `simulator.py` and the page in `web/` |
+| `examples/` | `robot_moves.py`, a small first program: type a command, the robot makes one short move |
+| `tests/` | Tests, which need no robot |
+| `data/` | Made on the robot: saved faces, face models and settings. Git ignores it |
+
+## Drive it from a tablet
+
+On the Pi:
+
+```
+git clone https://github.com/EMRahman/pi-top-rover.git
+cd pi-top-rover
+sudo apt install espeak-ng     # once, to give the robot a voice
+python3 -m rover
+```
+
+Open the address it prints on any phone or tablet on the same Wi-Fi. In Safari,
+Share > Add to Home Screen makes it full screen. Ctrl+C on the Pi stops it.
+
+| To do this | Touch | Keyboard |
+| --- | --- | --- |
+| Drive | Yellow pad: tap or hold an arrow, or slide any way | W A S D |
+| Turn the camera | Blue pad, or swipe on the picture | Arrow keys |
+| See the camera's angle | Scales on the picture: sideways along the bottom, up and down on the right. The ends show how far it can go | |
+| Camera straight ahead | Tap the middle of the blue pad | C |
+| Refuse to drive into things | **Auto-stop**, on by default | |
+| Show or hide the path lines | **Lines** | |
+| See who's there | **Who's there?** looks once, greets anyone it knows, and shows how sure it is | |
+| Greet people by itself | **Auto greet** looks every second | |
+| Add or remove people | **Faces** | |
+| Talk | Type at the top. It is spoken and shown on the robot's screen | |
+
+The robot's battery level is at the top left, and turns red at 15%.
+
+The motors stop when you let go. They also stop within about a second if the
+tablet loses its connection.
+
+The map is worked out from how far the wheels have turned, so it drifts when
+they slip. Put the robot back where it began and press Restart to start again.
+
+## Path lines and distance
+
+The lines on the video show the floor the robot will cover, with marks at 25 cm,
+50 cm and 1 m. They bend as you steer, and stay on the floor when you turn the
+camera. To match them to your robot, press **Adjust** and set the lens height and
+robot width from a ruler. Level is already measured: change it only if the camera
+has been knocked or refitted. The settings are saved on the robot.
+
+The camera gives a small nod after it moves down. That takes up the slack in the
+tilt joint, so it always ends up at the same angle. If you tighten the joint, set
+`TILT_DIP` to 0 at the top of `rover/robot.py`.
+
+The ultrasonic sensor adds a coloured wall and a distance when something is
+ahead: green, then yellow under 50 cm, then red with a red frame under 25 cm. Plug
+it into **D3**, or change `DISTANCE_PORT` at the top of `rover/robot.py`. Ports A1 and A3
+need expansion plate firmware 22 or newer. **Adjust** shows the live reading.
+
+**The sensor looks forward, so it cannot see stairs going down.** It can also miss
+soft, thin or slanted things. Near stairs, go slowly and stay close enough to
+catch it.
+
+**Auto-stop** keeps the robot from driving forward when the sensor sees something
+about 20 cm away. It can still turn and reverse. It brakes earlier at higher speeds.
+It switches back on each time the program starts. It only knows what the sensor
+sees, so it cannot stop at stairs, and does nothing if the sensor is unplugged.
+Change the distance with `AUTO_STOP_AT` at the top of `rover/robot.py`.
+
+## Recognising faces
+
+Run this once on the Pi. It downloads two files (39 MB) from OpenCV's collection:
+
+```
+python3 -m rover.get_face_models
+```
+
+Then press **Faces** on the page, choose one or more photos of a person, and type
+what the robot should say. Clear photos facing the camera work best. A few taken
+in different light help.
+
+With **Auto greet** on, the robot greets someone when they appear, and again only
+after they have been out of sight for a minute. It is off each time the program
+starts. If it mixes people up, raise `SAME_PERSON` at the top of `rover/faces.py`; if
+it misses people, lower it.
+
+Face prints, one small picture of each person and the greetings are kept in the
+`data/faces` folder on the Pi. **Remove** deletes them. It can be fooled by a
+photo of someone, so don't use it as a lock.
+
+## Try it without the robot
+
+```
+python3 -m rover --dry-run
+python3 -m unittest
+```
+
+## If something is wrong
+
+- **Drives or turns the wrong way:** check the ports at the top of `rover/robot.py` (M3 left, M0 right).
+- **Camera turns the wrong way, or not at all:** check the ports at the top of `rover/robot.py` (S0 pan, S3 tilt).
+- **The camera should turn further, or less:** change `PAN_LIMIT` and `TILT_LIMIT` at the top of `rover/robot.py`. The motors allow up to 90, but make sure the mount and cable don't catch.
+- **Something is not working:** the page names the part, and the Pi's terminal has the details.
+
+## Security
+
+This is made for a home Wi-Fi you trust. There is no password and no encryption:
+anyone on your Wi-Fi can open the page, drive the robot, watch the camera, and
+see or change the saved faces. So:
+
+- Do not forward the port to the internet.
+- Do not use it on public, school or shared Wi-Fi.
+- Stop the program when you are not using it.
+- Never commit the `data/` folder. It holds people's faces.

@@ -1,0 +1,555 @@
+"""The robot itself: motors, camera, camera mount, voice, screen and battery.
+
+server.py serves the web page; everything that touches hardware is here.
+Each part is optional. If one is unplugged the others still work, and the web
+page says what is missing.
+"""
+
+import io
+import json
+import logging
+import math
+import queue
+import shutil
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+from .faces import DATA, Greeter
+
+log = logging.getLogger("rover")
+
+# Check these against the labels where your rover's motors are plugged in.
+LEFT_MOTOR_PORT = "M3"
+RIGHT_MOTOR_PORT = "M0"
+
+# Check these against the labels where your camera mount's servos are plugged in.
+PAN_SERVO_PORT = "S0"
+TILT_SERVO_PORT = "S3"
+
+# Where the ultrasonic distance sensor is plugged in: D0 to D7. A1 and A3 also
+# work, but only if the expansion plate has firmware 22 or newer.
+DISTANCE_PORT = "D3"
+DISTANCE_MAX = 2.0  # metres; anything further counts as nothing there
+
+# Auto-stop: don't drive forward when something is this close, in metres. It is
+# on whenever the program starts, and can be switched off on the page.
+AUTO_STOP_AT = 0.20
+REACTION_TIME = 0.5  # Seconds to notice and stop, so brake earlier when faster.
+
+# How far the camera may turn, in degrees either side of straight ahead.
+PAN_LIMIT = 70
+TILT_LIMIT = 39
+SERVO_SPEED = 80  # degrees per second; the servos allow up to 100
+
+# Measured on this robot by watching how far the picture moves:
+SERVO_SCALE = 0.87  # The camera turns this much of the angle a servo is given.
+# The up/down joint is loose by about 8 degrees, so the camera sits lower after
+# coming down than after going up. Always finishing with an upward move puts it
+# in the same place each time, which keeps the lines on the floor.
+TILT_DIP = 10
+TILT_PAUSE = 0.3  # Seconds without a change before doing that.
+
+TURN_SCALE = 0.7  # Below 1 makes turning gentler than driving.
+
+# The tablet repeats its drive command while a finger is down. If nothing
+# arrives for this long (Wi-Fi dropped, browser closed), the motors stop.
+DRIVE_TIMEOUT = 0.6
+
+TICK = 0.05
+STOPPED = (0.0, 0.0)
+MAX_TRAIL = 4000
+CAMERA_STALE_AFTER = 3.0
+BATTERY_CHECK_EVERY = 10.0
+DISTANCE_CHECK_EVERY = 0.1
+
+# For drawing the robot's path on the video. The first three can be changed on
+# the page (Lines > Adjust), which saves them in guide.json.
+GUIDE = {
+    "height": 0.10,  # camera lens above the floor, metres
+    "tilt": -5.6,    # where the camera points at "straight ahead", degrees up
+    "width": 0.20,   # the robot at its widest, metres
+}
+GUIDE_LIMITS = {"height": (0.03, 0.5), "tilt": (-30, 30), "width": (0.1, 0.5)}
+GUIDE_FILE = DATA / "guide.json"
+
+# The pi-top camera's lens at 640 x 480, as measured by pi-top for their SDK:
+# focal lengths, centre, then the five distortion numbers OpenCV uses.
+LENS = [480.756, 478.978, 327.488, 242.536, -0.379979, 0.137423, 0.003452, -0.001708, 0.082091]
+
+
+def clamp(value, limit):
+    return max(-limit, min(limit, value))
+
+
+class Rover:
+    """Runs the motors and servos from one thread.
+
+    The web server only records what is wanted; the thread below makes it
+    happen. Motor commands take nearly 0.1 s each, so this keeps the page quick
+    and means two requests can never talk to the motor board at once.
+    """
+
+    def __init__(self, drive=None, pan_tilt=None, camera=None, voice=None,
+                 screen=None, battery=None, greeter=None, distance=None,
+                 problems=None, simulated=False, lens=LENS, guide_file=GUIDE_FILE):
+        self._drive = drive
+        self._pan_tilt = pan_tilt
+        self.camera = camera
+        self.voice = voice
+        self.screen = screen
+        self.battery = battery
+        self.greeter = greeter
+        self.distance = distance
+        self._lens = lens
+        self._guide_file = Path(guide_file)
+        self._guide = self._load_guide()
+        self.simulated = simulated
+        self._problems = dict(problems or {})
+
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._closing = False
+
+        self._wanted_drive = STOPPED
+        self._drive_deadline = 0.0
+        self._last_seq = {}
+        self.auto_stop = True
+        self._blocked = False  # Auto-stop is holding the robot back right now.
+        self._applied_drive = None  # None: unknown, so send a stop first.
+
+        self._wanted_look = (0.0, 0.0)
+        self._applied_look = None
+        self._settle_at = None  # When to take up the slack in the tilt joint.
+        self._dipped = False
+
+        self._wheels = None
+        self._pose = (0.0, 0.0, 0.0)  # metres forward, metres left, radians left
+        self._trail = [(0.0, 0.0)]
+        self._trail_id = 1
+
+        self._thread = threading.Thread(target=self._run, name="rover", daemon=True)
+
+    def start(self):
+        self._thread.start()
+
+    def close(self):
+        """Stop the motors, then the thread."""
+        self._closing = True
+        self._wake.set()
+        if self._thread.is_alive():
+            self._thread.join(timeout=3)
+        if self._drive is not None:
+            self._drive.stop()
+
+    # --- Called by the web server -------------------------------------------
+
+    def drive(self, x, y, speed, client="", seq=None):
+        """Drive with x (right) and y (forward) from -1 to 1.
+
+        seq lets a "stop" beat an older "go" that was delayed on the network.
+        """
+        with self._lock:
+            if seq is not None:
+                if seq <= self._last_seq.get(client, -1):
+                    return False
+                if client not in self._last_seq and len(self._last_seq) >= 50:
+                    self._last_seq.pop(next(iter(self._last_seq)))
+                self._last_seq[client] = seq
+            self._wanted_drive = (clamp(y, 1) * speed, -clamp(x, 1) * speed * TURN_SCALE)
+            self._drive_deadline = time.monotonic() + DRIVE_TIMEOUT
+        self._wake.set()
+        return True
+
+    def look(self, pan, tilt):
+        """Point the camera: pan is degrees left, tilt is degrees up."""
+        with self._lock:
+            self._wanted_look = (clamp(pan, PAN_LIMIT), clamp(tilt, TILT_LIMIT))
+        self._wake.set()
+
+    def say(self, text):
+        for output in (self.voice, self.screen):
+            if output is not None:
+                output.put(text)
+
+    def reset_map(self):
+        with self._lock:
+            self._pose = (0.0, 0.0, 0.0)
+            self._trail = [(0.0, 0.0)]
+            self._trail_id += 1
+
+    def _load_guide(self):
+        try:
+            saved = json.loads(self._guide_file.read_text())
+            return {key: float(saved[key]) for key in GUIDE}
+        except FileNotFoundError:
+            pass
+        except (KeyError, TypeError, ValueError):
+            log.warning("Ignoring %s, which is damaged", self._guide_file)
+        return dict(GUIDE)
+
+    def set_guide(self, **changes):
+        """Match the lines on the video to this robot."""
+        guide = {}
+        for key, (low, high) in GUIDE_LIMITS.items():
+            guide[key] = max(low, min(high, changes[key]))
+        with self._lock:
+            self._guide = guide
+            self._guide_file.parent.mkdir(parents=True, exist_ok=True)
+            self._guide_file.write_text(json.dumps(guide))
+
+    def state(self, trail_id=0, trail_from=0):
+        problems = dict(self._problems)
+        for name in ("camera", "voice", "screen"):
+            part = getattr(self, name)
+            if part is not None and part.problem:
+                problems[name] = part.problem
+        if self.greeter and self.greeter.problem:
+            problems["faces"] = self.greeter.problem
+        with self._lock:
+            start = trail_from if trail_id == self._trail_id else 0
+            return {
+                "pose": [round(value, 3) for value in self._pose],
+                "look": list(self._wanted_look),
+                "limits": [PAN_LIMIT, TILT_LIMIT],
+                "trail_id": self._trail_id,
+                "trail_from": start,
+                "trail": self._trail[start:],
+                "speaking": self.voice.current if self.voice else None,
+                "battery": self.battery.level if self.battery else None,
+                "distance": self.distance.level if self.distance else None,
+                "distance_port": DISTANCE_PORT,
+                "auto_stop": self.auto_stop,
+                "blocked": self._blocked,
+                "guide": dict(self._guide, lens=self._lens, turn=self._turn_radius()),
+                "greeting": bool(self.greeter and self.greeter.watching),
+                "problems": problems,
+                "simulated": self.simulated,
+            }
+
+    def _turn_radius(self):
+        """Radius, in metres, of the curve driven with the stick at 45 degrees."""
+        separation = self._drive.wheel_separation if self._drive else 0.163
+        return round(separation / 2 / TURN_SCALE, 4)
+
+    # --- The hardware thread ------------------------------------------------
+
+    def _run(self):
+        while not self._closing:
+            self._wake.wait(TICK)
+            self._wake.clear()
+            self._step("drive", self._apply_drive)
+            self._step("pan_tilt", self._apply_look)
+            self._step("map", self._track)
+
+    def _step(self, name, action):
+        """Run one job. A loose cable must never end the loop: it retries."""
+        try:
+            action()
+        except Exception as error:
+            if name not in self._problems:
+                log.exception("%s failed; retrying", name)
+            self._problems[name] = str(error) or type(error).__name__
+        else:
+            if name in self._problems and self._has(name):
+                del self._problems[name]
+
+    def _has(self, name):
+        return (self._pan_tilt if name == "pan_tilt" else self._drive) is not None
+
+    def _apply_drive(self):
+        if self._drive is None:
+            return
+        with self._lock:
+            if time.monotonic() > self._drive_deadline:
+                self._wanted_drive = STOPPED
+            wanted = self._hold_back(self._wanted_drive)
+        if wanted == self._applied_drive:
+            return
+        self._applied_drive = None  # If this fails, send it again next time.
+        if wanted == STOPPED:
+            self._drive.stop()
+        else:
+            forward, turn = wanted
+            self._drive.robot_move(
+                forward * self._drive.max_motor_speed,
+                turn * self._drive.max_robot_angular_speed,
+            )
+        self._applied_drive = wanted
+
+    def _hold_back(self, wanted):
+        """Auto-stop: take out the forward part if something is too close.
+
+        Turning and reversing always work, so the robot can get away again.
+        """
+        forward, turn = wanted
+        if not self.auto_stop or self.distance is None or forward <= 0:
+            self._blocked = False
+            return wanted
+        distance = self.distance.level
+        limit = AUTO_STOP_AT + forward * self._drive.max_motor_speed * REACTION_TIME
+        if distance is not None:
+            # Once stopped, need a bit more room, or it would start and stop.
+            self._blocked = distance < limit + (0.05 if self._blocked else 0)
+        # With no reading, stay as we were: something touching the sensor can
+        # make it go quiet. Letting go of the stick clears this.
+        return (0.0, turn) if self._blocked else wanted
+
+    def _apply_look(self):
+        if self._pan_tilt is None:
+            return
+        with self._lock:
+            wanted = self._wanted_look
+        now = time.monotonic()
+        pan, tilt = wanted
+        if wanted != self._applied_look:
+            before = self._applied_look
+            self._point(pan, tilt)
+            if before is None or tilt < before[1] or self._settle_at is not None:
+                self._settle_at, self._dipped = now + TILT_PAUSE, False
+            self._applied_look = wanted
+        elif self._settle_at is not None and now >= self._settle_at:
+            if self._dipped:
+                self._point(pan, tilt)
+                self._settle_at = None
+            else:
+                self._point(pan, max(-TILT_LIMIT, tilt - TILT_DIP))
+                self._settle_at, self._dipped = now + TILT_DIP / SERVO_SPEED + 0.2, True
+
+    def _point(self, pan, tilt):
+        # On the pi-top mount, positive pan is left and negative tilt is up.
+        for servo, angle in ((self._pan_tilt.pan_servo, pan),
+                             (self._pan_tilt.tilt_servo, -tilt)):
+            low, high = servo.angle_range
+            servo.target_speed = SERVO_SPEED
+            servo.target_angle = max(low, min(high, angle / SERVO_SCALE))
+
+    def _track(self):
+        """Estimate where the robot is from how far each wheel has turned."""
+        if self._drive is None:
+            return
+        left = self._drive.left_motor.distance
+        right = self._drive.right_motor.distance
+        if self._wheels is None:
+            self._wheels = (left, right)
+            return
+        # The counters move in 2 cm steps, so ease towards each new reading.
+        old_left, old_right = self._wheels
+        d_left = (left - old_left) * 0.35
+        d_right = (right - old_right) * 0.35
+        self._wheels = (old_left + d_left, old_right + d_right)
+
+        with self._lock:
+            x, y, heading = self._pose
+            turned = (d_right - d_left) / self._drive.wheel_separation
+            moved = (d_left + d_right) / 2
+            x += moved * math.cos(heading + turned / 2)
+            y += moved * math.sin(heading + turned / 2)
+            self._pose = (x, y, heading + turned)
+            if math.hypot(x - self._trail[-1][0], y - self._trail[-1][1]) > 0.03:
+                self._trail.append((round(x, 3), round(y, 3)))
+                if len(self._trail) > MAX_TRAIL:
+                    self._trail = self._trail[::2]
+                    self._trail_id += 1
+
+
+class CameraFeed:
+    """Keeps the newest camera picture, turned into a JPEG only when asked for."""
+
+    content_type = "image/jpeg"
+
+    def __init__(self, camera):
+        self._ready = threading.Condition()
+        self._image = None
+        self._number = 0
+        self._jpeg = (0, b"")
+        self._time = time.monotonic()
+        self._camera = camera
+        camera.on_frame = self._store
+
+    def _store(self, image):
+        with self._ready:
+            self._image = image
+            self._number += 1
+            self._time = time.monotonic()
+            self._ready.notify_all()
+
+    @property
+    def problem(self):
+        if time.monotonic() - self._time > CAMERA_STALE_AFTER:
+            return "The camera stopped sending pictures. Check its USB cable, then restart the program."
+        return None
+
+    def latest(self):
+        """The newest picture, or None if the camera has stopped."""
+        with self._ready:
+            return None if self.problem else self._image
+
+    def frame(self, after, timeout=1.0):
+        """Wait for a picture other than number `after`; None if none comes."""
+        with self._ready:
+            if not self._ready.wait_for(lambda: self._number not in (0, after), timeout):
+                return None
+            number, image = self._number, self._image
+            if self._jpeg[0] == number:
+                return self._jpeg
+        buffer = io.BytesIO()
+        image.convert("RGB").save(buffer, format="JPEG", quality=70)
+        with self._ready:
+            self._jpeg = (number, buffer.getvalue())
+            return self._jpeg
+
+
+class Output:
+    """Does slow jobs (speaking, drawing) one at a time in the background."""
+
+    def __init__(self, name, action):
+        self._action = action
+        self._jobs = queue.Queue(maxsize=5)
+        self.current = None
+        self.problem = None
+        threading.Thread(target=self._run, name=name, daemon=True).start()
+
+    def put(self, text):
+        try:
+            self._jobs.put_nowait(text)
+        except queue.Full:
+            raise BusyError("The robot still has a few things to say. Try again in a moment.")
+
+    def _run(self):
+        while True:
+            self.current = self._jobs.get()
+            try:
+                self._action(self.current)
+                self.problem = None
+            except Exception as error:
+                log.exception("Output failed")
+                self.problem = str(error) or type(error).__name__
+            finally:
+                self.current = None
+
+
+class Gauge:
+    """Reads something regularly. level is None when it can't be read."""
+
+    def __init__(self, name, read, every):
+        self._name = name
+        self._read = read
+        self._every = every
+        self.level = None
+        threading.Thread(target=self._run, name=name, daemon=True).start()
+
+    def _run(self):
+        failing = False
+        while True:
+            try:
+                self.level = self._read()
+                failing = False
+            except Exception:
+                if not failing:
+                    log.exception("Could not read the %s; retrying", self._name)
+                failing = True
+                self.level = None
+            time.sleep(self._every)
+
+
+def read_battery():
+    from pitop.battery import Battery
+    # The first two values are charging (0 no, 1 yes, 2 full) and percent.
+    charging, percent = Battery.get_full_state()[:2]
+    return {"percent": max(0, min(100, int(percent))), "charging": int(charging) != 0}
+
+
+def make_distance_reader():
+    from pitop import UltrasonicSensor
+    # Few readings to average, so it keeps up with a moving robot.
+    sensor = UltrasonicSensor(DISTANCE_PORT, queue_len=3, max_distance=DISTANCE_MAX)
+
+    def read():
+        distance = round(sensor.distance, 2)
+        # "Nothing there" and "no sensor there" look the same, so neither is
+        # ever shown as "all clear".
+        return distance if distance < DISTANCE_MAX else None
+
+    return read
+
+
+class BusyError(Exception):
+    pass
+
+
+def speak(text):
+    program = shutil.which("espeak-ng") or shutil.which("espeak")
+    if program is None:
+        raise RuntimeError("To give the robot a voice, run on the Pi: sudo apt install espeak-ng")
+    # The text goes in through stdin, so it can never be read as an option.
+    result = subprocess.run([program, "--stdin", "-s", "150"], input=text.encode(),
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60)
+    if result.returncode:
+        detail = result.stderr.decode(errors="replace").strip().splitlines()
+        raise RuntimeError("Speech failed: " + (detail[-1] if detail else "no details"))
+
+
+def make_screen_writer():
+    screen = None
+
+    def show(text):
+        # Opened on first use, because it replaces the pi-top's own menu.
+        nonlocal screen
+        if screen is None:
+            from pitop import Miniscreen
+            screen = Miniscreen()
+        screen.display_multiline_text(text, font_size=14)
+
+    return show
+
+
+def connect():
+    """Find the real hardware. Missing parts become messages, not crashes."""
+    problems = {}
+
+    def attempt(name, build):
+        try:
+            return build()
+        except Exception as error:
+            log.exception("Could not start: %s", name)
+            problems[name] = str(error) or type(error).__name__
+            return None
+
+    def build_drive():
+        from pitop import DriveController
+        drive = DriveController(left_motor_port=LEFT_MOTOR_PORT,
+                                right_motor_port=RIGHT_MOTOR_PORT)
+        drive.stop()
+        return drive
+
+    def build_pan_tilt():
+        from pitop import PanTiltController
+        pan_tilt = PanTiltController(servo_pan_port=PAN_SERVO_PORT,
+                                     servo_tilt_port=TILT_SERVO_PORT)
+        # Use a saved calibration. Without one, calibrate() would stop and wait
+        # for typed answers, so leave it alone.
+        if (Path.home() / ".config/pi-top/sdk/pan_tilt.conf").exists():
+            pan_tilt.calibrate()
+        return pan_tilt
+
+    def build_camera():
+        from pitop import Camera
+        return CameraFeed(Camera(resolution=(640, 480)))
+
+    rover = Rover(
+        drive=attempt("drive", build_drive),
+        pan_tilt=attempt("pan_tilt", build_pan_tilt),
+        camera=attempt("camera", build_camera),
+        voice=Output("voice", speak),
+        screen=Output("screen", make_screen_writer()),
+        battery=Gauge("battery", read_battery, BATTERY_CHECK_EVERY),
+        distance=attempt("distance", lambda: Gauge(
+            "distance", make_distance_reader(), DISTANCE_CHECK_EVERY)),
+        problems=problems,
+    )
+    if rover.camera:
+        rover.greeter = attempt("faces", lambda: Greeter(rover.camera.latest, rover.say))
+        rover._problems.update(problems)
+    return rover

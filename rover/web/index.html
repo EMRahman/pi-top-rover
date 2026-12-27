@@ -1,0 +1,901 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Robot remote</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Robot">
+<meta name="theme-color" content="#17181c">
+<link rel="icon" href="data:,">
+<style>
+:root {
+  --shell: #17181c; --raised: #2a2c33; --paper: #fff; --soft: #b9bcc6;
+  --drive: #ffc62e; --look: #3b82f6; --ink: #17181c;
+  --pad: 160px; --gap: 14px;
+}
+* { box-sizing: border-box; min-width: 0; margin: 0; }
+html, body { height: 100%; }
+body {
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0; overflow: hidden;
+  background: var(--shell); color: var(--paper);
+  font: 600 16px/1.35 ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
+  -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent; touch-action: none;
+  display: grid;
+  grid-template: "say say" auto "view view" 1fr "drive look" auto / 1fr 1fr;
+  padding-top: env(safe-area-inset-top);
+}
+button, input { font: inherit; border: 0; }
+button { cursor: pointer; }
+:focus-visible { outline: 3px solid var(--paper); outline-offset: 2px; }
+.drive :focus-visible { outline-color: var(--ink); }
+
+/* Talking */
+#say { grid-area: say; display: flex; gap: 8px; padding: 10px 12px; }
+.box {
+  flex: 1; height: 44px; padding: 0 16px; border-radius: 22px;
+  background: var(--raised); color: var(--paper);
+  -webkit-user-select: text; user-select: text;
+}
+.box::placeholder { color: var(--soft); opacity: 1; }
+.pill { height: 44px; padding: 0 20px; border-radius: 22px; background: var(--paper); color: var(--ink); white-space: nowrap; }
+
+#battery { flex: none; display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+#battery[hidden] { display: none; }
+#battery i { position: relative; width: 28px; height: 15px; padding: 2px; border: 2px solid var(--paper); border-radius: 5px; }
+#battery i::after { content: ""; position: absolute; right: -5px; top: 3px; width: 2px; height: 5px; border-radius: 1px; background: var(--paper); }
+#battery b { display: block; height: 100%; border-radius: 1px; background: var(--paper); }
+#battery.charging b { background: #4ade80; }
+#battery.low { color: #ff8a80; }
+#battery.low b { background: #ff5a4d; }
+
+/* What the robot sees */
+.view { grid-area: view; position: relative; min-height: 0; }
+#picture, #lines { position: absolute; width: 100%; height: 100%; object-fit: contain; touch-action: none; }
+#lines { pointer-events: none; }
+.stale #picture, .stale #lines { opacity: .35; }
+.view.near::after { content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: 0; border: 8px solid #ff5a4d; pointer-events: none; }
+#distance {
+  position: absolute; top: 60px; left: 50%; transform: translateX(-50%); padding: 4px 16px; border-radius: 14px;
+  background: var(--drive); color: var(--ink); font-size: 26px; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none;
+}
+.near #distance { background: #ff5a4d; font-size: 34px; }
+
+/* Which way the camera points, and how far it can go */
+.gauge {
+  position: absolute; display: flex; align-items: center; gap: 8px; pointer-events: none;
+  font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; text-shadow: 0 0 3px #000, 0 0 3px #000, 0 0 6px #000;
+}
+.gauge > i { font-style: normal; position: relative; flex: 1; background: #fffc; box-shadow: 0 0 0 1px #0008; border-radius: 2px; }
+.gauge > i::before { content: ""; position: absolute; background: #fffc; box-shadow: 0 0 0 1px #0008; }
+.gauge b { position: absolute; width: 14px; height: 14px; margin: -5px; border-radius: 50%; background: var(--look); border: 2px solid var(--paper); }
+.gauge output { position: absolute; padding: 1px 8px; border-radius: 9px; background: var(--look); text-shadow: none; }
+.gauge.end b { background: var(--drive); }
+.gauge.end output { background: var(--drive); color: var(--ink); }
+#pan { left: 12px; right: 12px; bottom: 6px; max-width: 460px; margin: auto; }
+#pan > i { height: 4px; }
+#pan > i::before { left: 50%; top: -4px; width: 2px; height: 12px; margin-left: -1px; }
+#pan b { top: 0; margin: -5px 0 0 -7px; }
+#pan output { bottom: 12px; transform: translateX(-50%); }
+#lift { right: 10px; top: 60px; bottom: 102px; max-height: 300px; margin: auto 0; flex-direction: column; align-items: flex-end; gap: 6px; }
+#lift > i { width: 4px; margin-right: 12px; }
+#lift > i::before { top: 50%; left: -4px; width: 12px; height: 2px; margin-top: -1px; }
+#lift b { left: 0; margin: -7px 0 0 -5px; }
+#lift output { right: 14px; transform: translateY(-50%); }
+
+/* Matching the lines to the robot */
+#adjust { position: absolute; top: 0; left: 0; right: 0; padding: 10px 14px 12px; background: #17181cf2; font-size: 14px; }
+#adjust p { color: var(--soft); font-weight: 500; }
+#adjust .pill { flex: none; }
+#adjust header { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+#adjust label { display: grid; grid-template-columns: 6.5em 1fr 4em; align-items: center; gap: 10px; height: 32px; }
+#adjust input { width: 100%; height: 32px; accent-color: var(--drive); }
+#adjust output { text-align: right; font-variant-numeric: tabular-nums; }
+#notice {
+  position: absolute; left: 12px; right: 12px; bottom: 58px; margin: auto; width: fit-content;
+  padding: 8px 16px; border-radius: 14px; background: var(--paper); color: var(--ink);
+  text-align: center; pointer-events: none;
+}
+#notice:empty { display: none; }
+
+/* Recognising faces */
+.tools { position: absolute; top: 8px; left: 8px; right: 8px; display: flex; justify-content: center; gap: 8px; pointer-events: none; }
+.tools button { pointer-events: auto; padding: 0 14px; background: #17181cd9; color: var(--paper); }
+.tools button:disabled { opacity: .6; }
+#greet[aria-pressed=true] { background: var(--paper); color: var(--ink); }
+
+#panel {
+  position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 1; overflow-y: auto; touch-action: pan-y;
+  -webkit-overflow-scrolling: touch; background: var(--shell);
+  padding: calc(12px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
+}
+#panel[hidden] { display: none; }
+#panel > * { max-width: 620px; margin: 0 auto 20px; }
+#panel header { display: flex; align-items: center; justify-content: space-between; }
+h2 { font-size: 26px; line-height: 1.1; }
+h3 { font-size: 18px; }
+#panel p { color: var(--soft); font-weight: 500; }
+#people { list-style: none; padding: 0; display: grid; gap: 10px; }
+#people li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px; border-radius: 18px; background: var(--raised); }
+#people img { width: 56px; height: 56px; border-radius: 14px; object-fit: cover; background: var(--shell); }
+#people nav { display: flex; gap: 8px; }
+#people div { flex: 1 1 150px; overflow-wrap: anywhere; }
+#people span { display: block; color: var(--soft); font-weight: 500; }
+#people button { padding: 0 14px; background: var(--shell); color: var(--paper); }
+#people .sure { background: #ff5a4d; color: var(--ink); }
+#person { display: grid; gap: 12px; }
+#person .box { width: 100%; margin-top: 6px; }
+#photos { width: 100%; padding: 10px 0; color: var(--soft); }
+#photos::file-selector-button { font: inherit; border: 0; height: 44px; padding: 0 18px; margin-right: 12px; border-radius: 22px; background: var(--raised); color: var(--paper); }
+#photos::-webkit-file-upload-button { font: inherit; border: 0; height: 44px; padding: 0 18px; margin-right: 12px; border-radius: 22px; background: var(--raised); color: var(--paper); }
+.row { display: flex; gap: 10px; }
+.row .plain { background: none; color: var(--paper); }
+[hidden] { display: none; }
+
+/* The two grips */
+.grip {
+  display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+  gap: var(--gap); padding: var(--gap) 12px calc(var(--gap) + env(safe-area-inset-bottom));
+}
+.drive { grid-area: drive; background: var(--drive); color: var(--ink); }
+.look { grid-area: look; background: var(--look); }
+.pad {
+  position: relative; flex: none; width: var(--pad); height: var(--pad); border-radius: 50%;
+  background: var(--paper); touch-action: none; cursor: pointer;
+}
+.pad svg { position: absolute; width: 100%; height: 100%; fill: var(--ink); pointer-events: none; }
+.pad i {
+  position: absolute; left: 50%; top: 50%; width: 34%; height: 34%; margin: -17%;
+  border-radius: 50%; background: var(--ink); pointer-events: none;
+}
+.off { opacity: .4; }
+
+.aids { display: flex; flex-direction: column; gap: 6px; width: var(--pad); }
+.aids div { display: flex; gap: 6px; }
+.aids .pill { flex: 1 0 auto; padding: 0 8px; font-size: 15px; background: none; color: var(--ink); }
+.toggle::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; border: 2px solid currentColor; opacity: .6; }
+.toggle[aria-pressed=true]::before { background: #16a34a; border-color: #16a34a; opacity: 1; }
+.aids .toggle[aria-pressed=true] { background: var(--paper); }
+.speed { display: flex; width: var(--pad); padding: 0; border: 0; }
+.speed label { flex: 1; position: relative; }
+.speed input { position: absolute; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+.speed span { display: grid; place-items: center; height: 44px; border-radius: 22px; }
+.speed input:checked + span { background: var(--ink); color: var(--paper); }
+.speed input:focus-visible + span { outline: 3px solid var(--ink); outline-offset: 2px; }
+.hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.map { position: relative; width: var(--pad); height: 118px; border-radius: 16px; background: var(--shell); overflow: hidden; }
+.map canvas { width: 100%; height: 100%; display: block; }
+.map button {
+  position: absolute; right: 0; bottom: 0; height: 44px; padding: 0 12px; background: none;
+  color: var(--soft); font-size: 13px; display: flex; align-items: flex-end; padding-bottom: 7px;
+}
+.map small { position: absolute; left: 10px; bottom: 7px; font-size: 13px; color: var(--soft); }
+
+@media (orientation: landscape) and (min-width: 540px) {
+  body {
+    grid-template: "drive say look" auto "drive view look" 1fr / auto 1fr auto;
+    padding-top: 0;
+  }
+  .grip { padding-top: calc(var(--gap) + env(safe-area-inset-top)); }
+  .drive { padding-left: calc(12px + env(safe-area-inset-left)); }
+  .look { padding-right: calc(12px + env(safe-area-inset-right)); }
+}
+@media (min-width: 700px) and (min-height: 600px) {
+  :root { --pad: 210px; --gap: 28px; }
+  .map { height: 210px; }
+}
+@media (orientation: landscape) and (max-height: 390px) {
+  :root { --pad: 140px; --gap: 10px; }
+}
+</style>
+</head>
+<body>
+
+<form id="say">
+  <div id="battery" role="img" hidden><i><b></b></i><span></span></div>
+  <label class="hidden" for="text">What the robot should say</label>
+  <input class="box" id="text" maxlength="200" autocomplete="off" enterkeyhint="send" placeholder="Make the robot say…">
+  <button class="pill">Say it</button>
+</form>
+
+<main class="view">
+  <canvas id="picture" width="640" height="480" role="img" aria-label="Live picture from the robot's camera"></canvas>
+  <canvas id="lines" width="1280" height="960" aria-hidden="true"></canvas>
+  <div id="distance" hidden></div>
+  <div class="gauge" id="pan" role="img"><span></span><i><b></b><output></output></i><span></span></div>
+  <div class="gauge" id="lift" role="img"><span></span><i><b></b><output></output></i><span></span></div>
+  <div class="tools">
+    <button class="pill" id="who" type="button">Who's there?</button>
+    <button class="pill toggle" id="greet" type="button" aria-pressed="false">Auto greet</button>
+    <button class="pill" id="faces" type="button">Faces</button>
+  </div>
+  <section id="adjust" aria-label="Adjust the lines" hidden>
+    <header><p>Measure the lens height and robot width with a ruler. Change Level only if the 1 m line still floats.</p>
+      <button class="pill" id="adjusted" type="button">Done</button></header>
+    <label>Level <input type="range" id="tilt" min="-30" max="30" step="0.5"><output></output></label>
+    <label>Lens height <input type="range" id="height" min="0.03" max="0.5" step="0.005"><output></output></label>
+    <label>Robot width <input type="range" id="width" min="0.1" max="0.5" step="0.005"><output></output></label>
+    <p id="sensor"></p>
+  </section>
+  <p id="notice" role="status">Connecting to the robot…</p>
+</main>
+
+<section class="grip drive" aria-label="Drive">
+  <div class="aids">
+  <fieldset class="speed">
+    <legend class="hidden">Speed</legend>
+    <label><input type="radio" name="speed" value="0.2" checked><span>Slow</span></label>
+    <label><input type="radio" name="speed" value="0.35"><span>Mid</span></label>
+    <label><input type="radio" name="speed" value="0.6"><span>Fast</span></label>
+  </fieldset>
+  <div>
+    <button class="pill toggle" id="showLines" type="button" aria-pressed="true">Lines</button>
+    <button class="pill" id="openAdjust" type="button">Adjust</button>
+  </div>
+  <div><button class="pill toggle" id="autoStop" type="button" aria-pressed="true">Auto-stop</button></div>
+  </div>
+  <div class="pad" id="drive" role="group" aria-label="Drive the robot. On a keyboard, use W, A, S and D.">
+    <svg viewBox="0 0 100 100"><path d="M50 8l11 14H39zM50 92l11-14H39zM8 50l14-11v22zM92 50l-14-11v22z"/></svg><i></i>
+  </div>
+</section>
+
+<section class="grip look" aria-label="Camera">
+  <div class="map">
+    <canvas id="map" role="img" aria-label="Map of where the robot has been"></canvas>
+    <small id="scale"></small>
+    <button id="reset" type="button">Restart</button>
+  </div>
+  <div class="pad" id="look" role="group" aria-label="Turn the camera. On a keyboard, use the arrow keys, and C for the centre.">
+    <svg viewBox="0 0 100 100"><path d="M50 8l11 14H39zM50 92l11-14H39zM8 50l14-11v22zM92 50l-14-11v22z"/></svg><i></i>
+  </div>
+</section>
+
+<section id="panel" aria-label="Faces" hidden>
+  <header><h2>Faces</h2><button class="pill" id="done" type="button">Done</button></header>
+  <p>When the camera sees someone here, the robot says their greeting. Photos are turned into face prints on the robot and never leave it.</p>
+  <ul id="people"></ul>
+  <form id="person">
+    <h3 id="formTitle">Add someone</h3>
+    <label>Photos of their face, one person in each
+      <input type="file" id="photos" accept="image/*" multiple></label>
+    <label>Name <input class="box" id="name" maxlength="40" autocomplete="off"></label>
+    <label>What the robot says <input class="box" id="greeting" maxlength="200" autocomplete="off" placeholder="Hello!"></label>
+    <div class="row"><button class="pill" id="save">Save</button><button class="pill plain" id="cancel" type="button" hidden>Cancel</button></div>
+    <p id="faceStatus" role="status"></p>
+  </form>
+</section>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(done => setTimeout(done, ms));
+const clamp = (v, limit) => Math.max(-limit, Math.min(limit, v));
+const client = Math.random().toString(36).slice(2);
+
+function request(path, options = {}, ms = 4000) {
+  const stop = new AbortController();
+  const timer = setTimeout(() => stop.abort(), ms);
+  return fetch(path, { cache: "no-store", signal: stop.signal, ...options }).finally(() => clearTimeout(timer));
+}
+function post(path, data, ms) {
+  // keepalive lets a "stop" get through while the page is closing. Browsers
+  // refuse it for anything over 64 KB, so photos must not use it.
+  return request(path, { method: "POST", keepalive: path === "/drive", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }, ms);
+}
+
+/* ---- Notices: the most important one wins ---- */
+const notices = {};
+function notice(name, text) {
+  notices[name] = text;
+  $("notice").textContent = notices.offline || notices.drive || notices.camera || notices.blocked || notices.face || notices.say || notices.faces || notices.pan_tilt || notices.distance || notices.battery || notices.simulated || "";
+}
+const timers = {};
+function flash(text, name = "say") {
+  notice(name, text);
+  clearTimeout(timers[name]);
+  timers[name] = setTimeout(() => notice(name, ""), 5000);
+}
+
+/* ---- The robot's battery ---- */
+function showBattery(battery) {
+  const box = $("battery");
+  box.hidden = !battery;
+  if (!battery) return;
+  const { percent, charging } = battery, low = percent <= 15 && !charging;
+  box.querySelector("span").textContent = percent + "%";
+  box.querySelector("b").style.width = percent + "%";
+  box.classList.toggle("charging", charging);
+  box.classList.toggle("low", low);
+  box.setAttribute("aria-label", `Robot battery ${percent}%${charging ? ", charging" : ""}`);
+  notice("battery", low && `The robot's battery is low (${percent}%). Charge it soon.`);
+}
+
+/* ---- A pad: press an arrow, or slide a finger in any direction ---- */
+function pad(element, { start, move, end, centre }) {
+  const knob = element.querySelector("i");
+  let finger = null;
+  function read(event) {
+    const box = element.getBoundingClientRect(), radius = box.width / 2;
+    let x = (event.clientX - box.left - radius) / radius;
+    let y = -(event.clientY - box.top - radius) / radius;
+    const length = Math.hypot(x, y);
+    const strength = length < 0.2 ? 0 : Math.min(1, length / 0.6);
+    if (!strength) return { x: 0, y: 0 };
+    x /= length; y /= length;
+    if (Math.abs(x) < 0.3) { x = 0; y = Math.sign(y); }
+    if (Math.abs(y) < 0.3) { y = 0; x = Math.sign(x); }
+    return { x: x * strength, y: y * strength };
+  }
+  function show(to) { knob.style.transform = `translate(${to.x * 85}%, ${-to.y * 85}%)`; }
+  element.addEventListener("pointerdown", event => {
+    if (finger !== null) return;
+    event.preventDefault();
+    document.activeElement.blur();
+    finger = event.pointerId;
+    element.setPointerCapture(finger);
+    const to = read(event);
+    show(to);
+    if (centre && !to.x && !to.y) centre();
+    start(to);
+  });
+  element.addEventListener("pointermove", event => {
+    if (event.pointerId !== finger) return;
+    const to = read(event);
+    show(to); move(to);
+  });
+  for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    element.addEventListener(type, event => {
+      if (event.pointerId !== finger) return;
+      finger = null;
+      show({ x: 0, y: 0 });
+      end(type !== "pointerup");
+    });
+  }
+  return show;
+}
+
+/* ---- Driving ----
+   While a finger is down the command is repeated. The robot stops by itself
+   if the repeats stop arriving, so losing Wi-Fi cannot leave it running. */
+const NUDGE = 300; // A quick tap still moves the robot for this long (ms).
+let going = null, sequence = 0, pressedAt = 0, nudge, lastSent = 0;
+const speed = () => +document.querySelector("[name=speed]:checked").value;
+
+function sendDrive() {
+  lastSent = performance.now();
+  const to = going || { x: 0, y: 0 };
+  return post("/drive", { ...to, speed: speed(), client, seq: sequence++ }, 1000).catch(() => {});
+}
+function drive(to) {
+  clearTimeout(nudge);
+  if (!going) pressedAt = performance.now();
+  going = to;
+  if (performance.now() - lastSent > 60) sendDrive();
+}
+function halt(now) {
+  clearTimeout(nudge);
+  if (!going) return;
+  const stop = () => { going = null; sendDrive(); };
+  const left = NUDGE - (performance.now() - pressedAt);
+  if (now || left <= 0) stop(); else nudge = setTimeout(stop, left);
+}
+setInterval(() => { if (going) sendDrive(); }, 150);
+const showDrive = pad($("drive"), { start: drive, move: drive, end: halt });
+
+/* ---- Turning the camera ---- */
+const TURN = 55; // Degrees a second while held.
+let limits = [80, 45], aim = { pan: 0, tilt: 0 }, turning = null, touchedLook = -1e9;
+let lookChanged = false, lookSending = false;
+
+async function setAim(pan, tilt) {
+  aim = { pan: clamp(pan, limits[0]), tilt: clamp(tilt, limits[1]) };
+  touchedLook = performance.now();
+  lookChanged = true;
+  if (lookSending) return;
+  lookSending = true;
+  while (lookChanged) {
+    lookChanged = false;
+    await post("/look", aim, 1000).catch(() => {});
+  }
+  lookSending = false;
+}
+// Pan counts up to the left, the same way round as the robot's own turning.
+const nudgeAim = (right, up) => setAim(aim.pan - right, aim.tilt + up);
+let turnedAt = 0;
+function startTurn(to) { turning = to; turnedAt = performance.now() + 200; nudgeAim(to.x * 6, to.y * 6); }
+setInterval(() => {
+  const now = performance.now(), seconds = (now - turnedAt) / 1000;
+  if (!turning || seconds <= 0) return;
+  turnedAt = now;
+  if (turning.x || turning.y) nudgeAim(turning.x * TURN * seconds, turning.y * TURN * seconds);
+}, 60);
+const showLook = pad($("look"), {
+  start: startTurn, move: to => { turning = to; }, end: () => { turning = null; }, centre: () => setAim(0, 0),
+});
+
+/* Show the angles, with the furthest it can go at each end of the scale. */
+let anglesShown = "";
+function showAngles() {
+  const key = [aim.pan, aim.tilt, ...limits].join();
+  if (key === anglesShown) return;
+  anglesShown = key;
+  const scale = (id, value, limit, more, less, place) => {
+    const box = $(id), [first, last] = box.querySelectorAll("span"), whole = Math.round(value);
+    const words = whole ? `${Math.abs(whole)}° ${whole > 0 ? more : less}` : "0°";
+    first.textContent = `${limit}° ${more}`;
+    last.textContent = `${limit}° ${less}`;
+    for (const part of box.querySelectorAll("b, output")) part.style[place] = (limit - value) / limit * 50 + "%";
+    const end = Math.abs(value) > limit - 0.5;
+    box.classList.toggle("end", end);
+    box.querySelector("output").textContent = end ? words + " (max)" : words;
+    box.setAttribute("aria-label", `Camera ${words}. It can turn ${limit}° ${more} and ${limit}° ${less}.`);
+  };
+  scale("pan", aim.pan, limits[0], "left", "right", "left");
+  scale("lift", aim.tilt, limits[1], "up", "down", "top");
+}
+
+/* Swiping on the picture turns the camera the way you swipe. */
+const picture = $("picture");
+let swipe = null;
+picture.addEventListener("pointerdown", event => {
+  if (swipe) return;
+  document.activeElement.blur();
+  swipe = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  picture.setPointerCapture(event.pointerId);
+});
+picture.addEventListener("pointermove", event => {
+  if (!swipe || event.pointerId !== swipe.id) return;
+  const perPixel = 70 / picture.clientWidth;
+  nudgeAim((event.clientX - swipe.x) * perPixel, (swipe.y - event.clientY) * perPixel);
+  swipe.x = event.clientX; swipe.y = event.clientY;
+});
+for (const type of ["pointerup", "pointercancel"]) picture.addEventListener(type, event => {
+  if (swipe && event.pointerId === swipe.id) swipe = null;
+});
+
+/* ---- Keyboard, for a laptop ---- */
+const held = new Set();
+const axis = (plus, minus) => held.has(plus) - held.has(minus);
+function keys(event, down) {
+  if (!$("panel").hidden || event.target.id === "text" || event.target.type === "range" || event.metaKey || event.ctrlKey || event.altKey) return;
+  const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+  const driving = "wasd".includes(key), looking = key.startsWith("Arrow");
+  if (looking && event.target.name === "speed") return;
+  if (down && key === "c") return setAim(0, 0);
+  if (!driving && !looking) return;
+  event.preventDefault();
+  if (event.repeat) return;
+  down ? held.add(key) : held.delete(key);
+  if (driving) {
+    const to = { x: axis("d", "a"), y: axis("w", "s") };
+    showDrive(to);
+    to.x || to.y ? drive(to) : halt();
+  } else {
+    const to = { x: axis("ArrowRight", "ArrowLeft"), y: axis("ArrowUp", "ArrowDown") };
+    showLook(to);
+    to.x || to.y ? startTurn(to) : turning = null;
+  }
+}
+addEventListener("keydown", event => keys(event, true));
+addEventListener("keyup", event => keys(event, false));
+
+function letGo() {
+  held.clear(); turning = null;
+  showDrive({ x: 0, y: 0 }); showLook({ x: 0, y: 0 });
+  halt(true);
+}
+addEventListener("blur", letGo);
+addEventListener("pagehide", letGo);
+document.addEventListener("visibilitychange", () => { if (document.hidden) letGo(); });
+document.addEventListener("contextmenu", event => event.preventDefault());
+
+/* ---- Talking ---- */
+$("say").addEventListener("submit", async event => {
+  event.preventDefault();
+  const text = $("text").value.trim();
+  if (!text) return $("text").focus();
+  try {
+    const reply = await post("/say", { text });
+    if (!reply.ok) return flash((await reply.json()).error);
+    $("text").value = "";
+  } catch { flash("That didn't reach the robot. Try again."); }
+});
+
+/* ---- Lines showing the robot's path, and what the distance sensor sees ----
+   Everything is worked out in metres on the floor (ahead, left, up) from the
+   camera, then put through a model of the lens. So the lines stay on the
+   floor when the camera turns, and bend the way this lens bends things. */
+const FRONT = 0.05, AXLE = 0.05; // The robot's front edge and wheels, ahead of and behind the lens.
+const NEAR = 0.25, CLOSE = 0.5;
+const shade = metres => metres < NEAR ? "#ff5a4d" : metres < CLOSE ? "#ffc62e" : "#4ade80";
+const spell = metres => metres < 1 ? Math.round(metres * 100) + " cm" : metres.toFixed(1).replace(".0", "") + " m";
+let guide = null, distance = null, guideTouched = -1e9;
+let linesOn = true;
+try { linesOn = localStorage.getItem("lines") !== "off"; } catch {}
+
+function project(ahead, left, up, { height, tilt, lens } = guide, look = aim) {
+  const [fx, fy, cx, cy, k1, k2, p1, p2, k3] = lens;
+  const pan = look.pan * Math.PI / 180, nod = (look.tilt + tilt) * Math.PI / 180;
+  const forward = ahead * Math.cos(pan) + left * Math.sin(pan);
+  const side = -ahead * Math.sin(pan) + left * Math.cos(pan), z = up - height;
+  const depth = forward * Math.cos(nod) + z * Math.sin(nod);
+  if (depth < 0.02) return null;
+  const x = -side / depth, y = (forward * Math.sin(nod) - z * Math.cos(nod)) / depth;
+  const r = x * x + y * y;
+  if (r > 1.7) return null; // Outside what the lens model covers.
+  const bend = 1 + r * (k1 + r * (k2 + r * k3));
+  return [
+    fx * (x * bend + 2 * p1 * x * y + p2 * (r + 2 * x * x)) + cx,
+    fy * (y * bend + p1 * (r + 2 * y * y) + 2 * p2 * x * y) + cy,
+  ];
+}
+
+/* Where a point on the robot is after driving so far on the present curve. */
+function along(travelled, left) {
+  const curve = going && going.y > 0 && going.x ? -guide.turn * going.y / going.x : Infinity;
+  if (!isFinite(curve)) return [travelled - AXLE, left];
+  const turned = travelled / curve;
+  if (Math.abs(turned) > 1.6) return null;
+  return [(curve - left) * Math.sin(turned) - AXLE, curve - (curve - left) * Math.cos(turned)];
+}
+
+function drawLines() {
+  const canvas = $("lines"), c = canvas.getContext("2d");
+  c.setTransform(1, 0, 0, 1, 0, 0);
+  c.clearRect(0, 0, canvas.width, canvas.height);
+  if (!guide || !linesOn && distance === null) return;
+  c.scale(canvas.width / 640, canvas.height / 480);
+  c.lineCap = c.lineJoin = "round";
+  const half = guide.width / 2;
+  const stroke = (points, colour, width) => {
+    c.beginPath();
+    let drawing = false;
+    for (const p of points) {
+      if (p) c[drawing ? "lineTo" : "moveTo"](...p);
+      drawing = !!p;
+    }
+    c.strokeStyle = "#17181c99"; c.lineWidth = width + 2.5; c.stroke();
+    c.strokeStyle = colour; c.lineWidth = width; c.stroke();
+  };
+  const write = (text, at, align, size) => {
+    c.font = `700 ${size}px ui-rounded, system-ui, sans-serif`; c.textAlign = align;
+    c.strokeStyle = "#17181ccc"; c.lineWidth = 4; c.strokeText(text, ...at);
+    c.fillStyle = "#fff"; c.fillText(text, ...at);
+  };
+  if (linesOn) {
+    const spot = (metres, left) => { const p = along(metres + FRONT + AXLE, left); return p && project(p[0], p[1], 0); };
+    const end = distance === null ? 1.5 : Math.min(1.5, distance); // Stop at whatever is in the way.
+    for (const [from, far] of [[CLOSE, 1.5], [NEAR, CLOSE], [0, NEAR]]) {
+      const to = Math.min(far, end);
+      if (to <= from) continue;
+      const steps = Array.from({ length: 21 }, (_, i) => from + (to - from) * i / 20);
+      for (const side of [half, -half]) stroke(steps.map(m => spot(m, side)), shade(from), 4);
+    }
+    for (const metres of [1, CLOSE, NEAR]) {
+      if (metres > end) continue;
+      const rung = Array.from({ length: 11 }, (_, i) => spot(metres, half - guide.width * i / 10));
+      stroke(rung, shade(metres - 0.01), 3);
+      if (rung[10]) write(spell(metres), [rung[10][0] + 8, rung[10][1] + 5], "left", 15);
+    }
+  }
+  if (distance !== null) {
+    const ahead = distance + FRONT;
+    const wall = [[half, 0], [-half, 0], [-half, 0.12], [half, 0.12]].map(([left, up]) => project(ahead, left, up));
+    if (wall.every(Boolean)) {
+      c.beginPath(); wall.forEach((p, i) => c[i ? "lineTo" : "moveTo"](...p)); c.closePath();
+      c.fillStyle = shade(distance) + "66"; c.fill();
+      c.strokeStyle = shade(distance); c.lineWidth = 3; c.stroke();
+    }
+  }
+}
+(function animate() { if (!document.hidden) { drawLines(); showAngles(); } requestAnimationFrame(animate); })();
+
+function showDistance(metres) {
+  distance = metres;
+  const seen = metres !== null && metres < 1;
+  $("distance").hidden = !seen;
+  if (seen) $("distance").textContent = spell(metres);
+  document.querySelector(".view").classList.toggle("near", seen && metres < NEAR);
+}
+
+function showLinesButton() { $("showLines").setAttribute("aria-pressed", linesOn); }
+showLinesButton();
+$("showLines").addEventListener("click", () => {
+  linesOn = !linesOn;
+  try { localStorage.setItem("lines", linesOn ? "on" : "off"); } catch {}
+  showLinesButton();
+});
+
+let stopTouched = -1e9;
+const showAutoStop = on => $("autoStop").setAttribute("aria-pressed", on);
+$("autoStop").addEventListener("click", async () => {
+  const on = $("autoStop").getAttribute("aria-pressed") !== "true";
+  stopTouched = performance.now();
+  showAutoStop(on);
+  try {
+    await send("/auto-stop", { on });
+    flash(on ? "Auto-stop is on." : "Auto-stop is off. The robot can drive into things.");
+  } catch (error) { stopTouched = -1e9; flash(error.message); }
+});
+
+const sliders = { tilt: v => v.toFixed(1) + "°", height: v => (v * 100).toFixed(1) + " cm", width: v => (v * 100).toFixed(1) + " cm" };
+function showSliders() {
+  for (const [id, words] of Object.entries(sliders)) {
+    $(id).value = guide[id];
+    $(id).nextElementSibling.textContent = words(guide[id]);
+  }
+}
+$("openAdjust").addEventListener("click", () => {
+  if (!guide) return;
+  if (!linesOn) $("showLines").click();
+  setAim(0, 0);
+  showSliders();
+  $("adjust").hidden = !$("adjust").hidden;
+});
+$("adjusted").addEventListener("click", () => { $("adjust").hidden = true; });
+for (const id of Object.keys(sliders)) {
+  $(id).addEventListener("input", () => { guideTouched = performance.now(); guide[id] = +$(id).value; showSliders(); });
+  $(id).addEventListener("change", async () => {
+    guideTouched = performance.now();
+    const { height, tilt, width } = guide;
+    try { await send("/guide", { height, tilt, width }); } catch (error) { flash(error.message); }
+  });
+}
+
+/* ---- Recognising faces ---- */
+async function send(path, data, ms) {
+  const reply = await post(path, data, ms).catch(() => { throw Error("That didn't reach the robot. Try again."); });
+  const answer = await reply.json();
+  if (!reply.ok) throw Error(answer.error);
+  return answer;
+}
+
+$("who").addEventListener("click", async () => {
+  $("who").disabled = true;
+  flash("Looking…", "face");
+  try {
+    const { seen, needed } = await send("/faces/test", {}, 20000);
+    const percent = n => Math.max(0, Math.round(n * 100)) + "%";
+    flash(!seen.length ? "I can't see a face." : seen.map(face => face.name
+      ? `That's ${face.name} (${percent(face.likeness)} match)`
+      : `I don't know this person (${percent(face.likeness)} match, needs ${percent(needed)})`).join(". "), "face");
+  } catch (error) { flash(error.message, "face"); }
+  $("who").disabled = false;
+});
+
+let greetTouched = -1e9;
+function showGreeting(on) { $("greet").setAttribute("aria-pressed", on); }
+$("greet").addEventListener("click", async () => {
+  const on = $("greet").getAttribute("aria-pressed") !== "true";
+  greetTouched = performance.now();
+  showGreeting(on);
+  try {
+    await send("/faces/watch", { on });
+    flash(on ? "The robot will greet people it knows." : "Auto greet is off.", "face");
+  } catch (error) { greetTouched = -1e9; flash(error.message, "face"); }
+});
+
+let editing = null;
+function edit(person) {
+  editing = person;
+  $("formTitle").textContent = person ? "Change " + person.name : "Add someone";
+  $("name").value = person ? person.name : "";
+  $("greeting").value = person ? person.greeting : "";
+  $("photos").value = "";
+  $("cancel").hidden = !person;
+}
+$("name").addEventListener("input", () => {
+  $("greeting").placeholder = `Hello, ${$("name").value.trim() || "…"}!`;
+});
+
+async function listPeople() {
+  const { people, error } = await (await request("/faces")).json();
+  if (error) throw Error("Recognising faces needs the camera, which isn't working.");
+  $("people").replaceChildren(...people.map(person => {
+    const row = document.createElement("li"), text = document.createElement("div");
+    const image = new Image(), said = document.createElement("span");
+    image.src = "/faces/photo?id=" + encodeURIComponent(person.id);
+    image.alt = "";
+    said.textContent = `“${person.greeting}” · ${person.photos} photo${person.photos === 1 ? "" : "s"}`;
+    text.append(person.name, said);
+    const button = (label, action) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "pill"; b.textContent = label;
+      b.setAttribute("aria-label", `${label} ${person.name}`);
+      b.addEventListener("click", () => action(b));
+      return b;
+    };
+    const buttons = document.createElement("nav");
+    row.append(image, text, buttons);
+    buttons.append(
+      button("Change", () => { edit(person); $("person").scrollIntoView({ block: "center" }); }),
+      button("Remove", async b => {
+        if (!b.classList.contains("sure")) {
+          b.classList.add("sure"); b.textContent = "Really remove?";
+          setTimeout(() => { b.classList.remove("sure"); b.textContent = "Remove"; }, 4000);
+          return;
+        }
+        try {
+          await send("/faces/remove", { id: person.id });
+          if (editing && editing.id === person.id) edit(null);
+          $("faceStatus").textContent = `${person.name} has been removed.`;
+          await listPeople();
+        } catch (error) { $("faceStatus").textContent = error.message; }
+      }));
+    return row;
+  }));
+}
+
+$("faces").addEventListener("click", () => {
+  letGo();
+  $("panel").hidden = false;
+  $("faceStatus").textContent = "";
+  listPeople().catch(error => { $("faceStatus").textContent = error.message || "That didn't reach the robot."; });
+});
+$("done").addEventListener("click", () => { $("panel").hidden = true; edit(null); });
+$("cancel").addEventListener("click", () => { edit(null); $("faceStatus").textContent = ""; });
+
+// Shrink each photo here. It uploads quickly, and hidden details such as
+// where it was taken are left behind.
+async function shrink(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const image = new Image();
+    await new Promise((done, fail) => {
+      image.onload = done; image.onerror = () => fail(Error("This file isn't a photo I can open")); image.src = url;
+    });
+    const scale = Math.min(1, 1000 / Math.max(image.naturalWidth, image.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(image.naturalWidth * scale); canvas.height = Math.round(image.naturalHeight * scale);
+    canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", 0.9).split(",")[1];
+  } finally { URL.revokeObjectURL(url); }
+}
+
+$("person").addEventListener("submit", async event => {
+  event.preventDefault();
+  const status = text => { $("faceStatus").textContent = text; };
+  const name = $("name").value.trim(), greeting = $("greeting").value.trim(), files = [...$("photos").files];
+  if (!files.length && !editing) return status("Choose a photo first.");
+  if (!name) return status("Type a name first.");
+  $("save").disabled = true;
+  let id = editing ? editing.id : "", learned = 0;
+  const failures = [];
+  try {
+    if (editing) await send("/faces", { id, name, greeting });
+    for (const [i, file] of files.entries()) {
+      status(files.length > 1 ? `Learning photo ${i + 1} of ${files.length}…` : "Learning this face…");
+      try {
+        id = (await send("/faces", { id, name, greeting, photo: await shrink(file) }, 30000)).id;
+        learned++;
+      } catch (error) { failures.push(files.length > 1 ? `Photo ${i + 1}: ${error.message}` : error.message); }
+    }
+    if (editing || learned) edit(null);
+    status([id && (learned || !files.length) ? `${name} is saved.` : "", ...failures].filter(Boolean).join(" "));
+    await listPeople();
+  } catch (error) { status(error.message); }
+  $("save").disabled = false;
+});
+
+/* ---- Live picture: ask for the next one as soon as this one is drawn,
+   so a slow network gives fewer pictures and never old ones. ---- */
+let pictureAt = performance.now();
+async function watch() {
+  const paint = picture.getContext("2d");
+  let shown = 0;
+  for (;;) {
+    if (document.hidden) { await sleep(300); continue; }
+    try {
+      const reply = await request("/frame?after=" + shown);
+      if (reply.status !== 200) { await sleep(200); continue; }
+      const url = URL.createObjectURL(await reply.blob());
+      try {
+        const image = new Image();
+        await new Promise((done, fail) => { image.onload = done; image.onerror = fail; image.src = url; });
+        if (picture.width !== image.width || picture.height !== image.height) {
+          picture.width = image.width; picture.height = image.height;
+        }
+        paint.drawImage(image, 0, 0);
+      } finally { URL.revokeObjectURL(url); }
+      shown = +reply.headers.get("X-Frame");
+      pictureAt = performance.now();
+    } catch { await sleep(400); }
+  }
+}
+
+/* ---- Where the robot is ---- */
+let trail = [], trailId = 0, pose = [0, 0, 0];
+function drawMap() {
+  const canvas = $("map"), ratio = devicePixelRatio || 1;
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  canvas.width = width * ratio; canvas.height = height * ratio;
+  const c = canvas.getContext("2d");
+  c.scale(ratio, ratio);
+
+  // The robot counts metres forward and left; on the map forward is up.
+  const points = [...trail, pose];
+  const across = points.map(p => -p[1]), up = points.map(p => p[0]);
+  const left = Math.min(...across), right = Math.max(...across), low = Math.min(...up), high = Math.max(...up);
+  const zoom = Math.min((width - 44) / Math.max(1, right - left), (height - 56) / Math.max(1, high - low));
+  const X = m => width / 2 + (m - (left + right) / 2) * zoom;
+  const Y = m => height / 2 - 6 - (m - (low + high) / 2) * zoom;
+
+  const square = [0.5, 1, 2, 5, 10, 20, 50].find(size => size * zoom >= 26) || 100;
+  $("scale").textContent = square < 1 ? "▢ 50 cm" : `▢ ${square} m`;
+  c.strokeStyle = "#34363f"; c.lineWidth = 1; c.beginPath();
+  for (let m = Math.ceil((left - width / zoom) / square) * square; X(m) < width; m += square) { c.moveTo(X(m), 0); c.lineTo(X(m), height); }
+  for (let m = Math.ceil((low - height / zoom) / square) * square; Y(m) > 0; m += square) { c.moveTo(0, Y(m)); c.lineTo(width, Y(m)); }
+  c.stroke();
+
+  c.strokeStyle = "#ffc62e"; c.lineWidth = 3; c.lineJoin = c.lineCap = "round"; c.beginPath();
+  points.forEach((p, i) => c[i ? "lineTo" : "moveTo"](X(-p[1]), Y(p[0])));
+  c.stroke();
+
+  c.translate(X(-pose[1]), Y(pose[0]));
+  c.rotate(-pose[2]);
+  c.save();
+  c.rotate(-aim.pan * Math.PI / 180);
+  c.fillStyle = "#3b82f6cc"; c.beginPath(); c.moveTo(0, 0);
+  c.arc(0, 0, 30, -Math.PI / 2 - 0.5, -Math.PI / 2 + 0.5); c.fill();
+  c.restore();
+  if (distance !== null) {
+    const away = -(distance + FRONT + AXLE) * zoom;
+    c.strokeStyle = shade(distance); c.lineWidth = 4; c.beginPath(); c.moveTo(-9, away); c.lineTo(9, away); c.stroke();
+  }
+  c.fillStyle = "#fff"; c.beginPath(); c.moveTo(0, -11); c.lineTo(8, 8); c.lineTo(-8, 8); c.closePath(); c.fill();
+}
+$("reset").addEventListener("click", () => post("/reset-map", {}).catch(() => {}));
+
+async function follow() {
+  let misses = 0;
+  for (;;) {
+    if (document.hidden) { await sleep(300); continue; }
+    try {
+      const reply = await request(`/state?trail_id=${trailId}&from=${trail.length}`, {}, 2000);
+      const state = await reply.json();
+      misses = 0;
+      if (state.trail_id !== trailId) { trailId = state.trail_id; trail = []; }
+      trail = trail.slice(0, state.trail_from).concat(state.trail);
+      pose = state.pose; limits = state.limits;
+      if (performance.now() - touchedLook > 1000) aim = { pan: state.look[0], tilt: state.look[1] };
+      const { problems } = state;
+      const frozen = performance.now() - pictureAt > 2000;
+      notice("offline", "");
+      showBattery(state.battery);
+      showDistance(state.distance);
+      if (performance.now() - stopTouched > 1500) showAutoStop(state.auto_stop);
+      notice("blocked", state.blocked && `Auto-stop: something is ${state.distance === null ? "very close" : spell(state.distance) + " ahead"}. Turn or go back.`);
+      if (performance.now() - guideTouched > 2000) guide = state.guide;
+      $("sensor").textContent = `Distance sensor (${state.distance_port}): ` + (state.distance === null ? "nothing seen" : spell(state.distance));
+      notice("distance", problems.distance && "The distance sensor isn't working: " + problems.distance);
+      notice("drive", problems.drive && "The wheels aren't working: " + problems.drive);
+      notice("camera", problems.camera ? "No picture: " + problems.camera : frozen ? "The picture has frozen. Drive carefully!" : "");
+      notice("pan_tilt", problems.pan_tilt && "The camera can't turn: " + problems.pan_tilt);
+      if (problems.voice) notice("say", problems.voice);
+      else if (state.speaking) flash(`Saying “${state.speaking}”`);
+      notice("faces", problems.faces && "Can't check for faces: " + problems.faces);
+      if (performance.now() - greetTouched > 1500) showGreeting(state.greeting);
+      notice("simulated", state.simulated && "Practice robot");
+      document.body.classList.toggle("stale", frozen || !!problems.camera);
+      $("drive").classList.toggle("off", !!problems.drive);
+      $("look").classList.toggle("off", !!problems.pan_tilt);
+      drawMap();
+    } catch {
+      if (++misses > 1) {
+        notice("offline", "Lost the robot. It stops by itself. Reconnecting…");
+        showDistance(null);
+        document.body.classList.add("stale");
+      }
+    }
+    await sleep(120);
+  }
+}
+drawMap();
+watch();
+follow();
+}
+</script>
+</body>
+</html>

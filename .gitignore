@@ -1,0 +1,22 @@
+# Private: face prints, photos of people and settings, all made on the robot.
+# This repository is public, so these must never be committed.
+/data/
+# Where older versions kept the same things.
+/faces/
+/models/
+/guide.json
+
+# Secrets, in case any are ever added
+.env
+.env.*
+*.pem
+*.key
+
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store
+.idea/
+.vscode/
+.claude/

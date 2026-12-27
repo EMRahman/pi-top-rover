@@ -1,0 +1,385 @@
+"""Run with: python3 -m unittest -v   (no robot needed)"""
+
+import base64
+import http.client
+import json
+import math
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+from rover import simulator
+from rover.faces import FaceError, Greeter
+from rover.robot import DRIVE_TIMEOUT, GUIDE, PAN_LIMIT, SERVO_SCALE, STOPPED, CameraFeed, Gauge, Rover
+from rover.server import make_server
+
+
+class RoverTest(unittest.TestCase):
+    def setUp(self):
+        self.rover = simulator.connect()
+        self.motors = self.rover._drive
+        self.rover.start()
+        self.addCleanup(self.rover.close)
+
+    def speeds(self):
+        return self.motors.left_motor._speed, self.motors.right_motor._speed
+
+    def test_directions(self):
+        for x, y, left, right in ((0, 1, 1, 1), (0, -1, -1, -1), (-1, 0, -1, 1), (1, 0, 1, -1)):
+            self.rover.drive(x, y, 0.2)
+            time.sleep(0.25)
+            speeds = self.speeds()
+            self.assertEqual([math.copysign(1, s) for s in speeds], [left, right], (x, y))
+            self.assertTrue(all(abs(s) > 0.01 for s in speeds))
+
+    def test_stops_when_the_tablet_goes_quiet(self):
+        self.rover.drive(0, 1, 0.2)
+        time.sleep(DRIVE_TIMEOUT / 2)
+        self.assertNotEqual(self.speeds(), (0, 0))
+        time.sleep(DRIVE_TIMEOUT / 2 + 0.3)
+        self.assertEqual(self.speeds(), (0, 0))
+
+    def test_late_go_cannot_undo_a_stop(self):
+        self.rover.drive(0, 1, 0.2, "ipad", 1)
+        self.rover.drive(0, 0, 0.2, "ipad", 3)
+        self.assertFalse(self.rover.drive(0, 1, 0.2, "ipad", 2))
+        time.sleep(0.25)
+        self.assertEqual(self.speeds(), (0, 0))
+
+    def test_failed_stop_is_retried(self):
+        self.rover.drive(0, 1, 0.2)
+        time.sleep(0.2)
+        real_stop, calls = self.motors.stop, []
+
+        def flaky_stop():
+            calls.append(1)
+            if len(calls) < 3:
+                raise OSError("loose cable")
+            real_stop()
+
+        self.motors.stop = flaky_stop
+        with self.assertLogs("rover", "ERROR"):
+            self.rover.drive(0, 0, 0.2)
+            time.sleep(0.5)
+        self.assertEqual(self.speeds(), (0, 0))
+        self.assertNotIn("drive", self.rover.state()["problems"])
+
+    def test_closing_stops_the_motors(self):
+        self.rover.drive(0, 1, 0.2)
+        time.sleep(0.2)
+        self.rover.close()
+        self.assertEqual(self.speeds(), (0, 0))
+
+    def test_map_follows_the_wheels(self):
+        end = time.monotonic() + 1.5
+        while time.monotonic() < end:
+            self.rover.drive(0, 1, 0.6)
+            time.sleep(0.1)
+        time.sleep(1.2)
+        x, y, heading = self.rover.state()["pose"]
+        self.assertAlmostEqual(x, self.motors.left_motor.exact, delta=0.04)
+        self.assertGreater(x, 0.3)
+        self.assertAlmostEqual(y, 0, delta=0.04)
+        self.assertAlmostEqual(heading, 0, delta=0.05)
+        self.assertGreater(len(self.rover.state()["trail"]), 5)
+
+        while time.monotonic() < end + 2.2:
+            self.rover.drive(-1, 0, 0.2)
+            time.sleep(0.1)
+        self.assertGreater(self.rover.state()["pose"][2], 0.2)  # Left is positive.
+
+    def hold(self, x, y, speed, seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.rover.drive(x, y, speed)
+            time.sleep(0.05)
+
+    def test_auto_stop(self):
+        class Sensor:
+            level = 0.16
+
+        self.rover.distance = sensor = Sensor()
+        self.assertTrue(self.rover.auto_stop)  # On without being asked.
+        self.hold(0, 1, 0.2, 0.3)
+        self.assertEqual(self.speeds(), (0, 0))
+        self.assertTrue(self.rover.state()["blocked"])
+
+        sensor.level = None  # Gone quiet while blocked: keep holding.
+        self.hold(0, 1, 0.2, 0.3)
+        self.assertEqual(self.speeds(), (0, 0))
+
+        self.hold(0, -1, 0.2, 0.3)  # Reversing works,
+        self.assertLess(max(self.speeds()), 0)
+        sensor.level = 0.16
+        self.hold(1, 1, 0.2, 0.3)  # and forward-right only turns.
+        left, right = self.speeds()
+        self.assertGreater(left, 0)
+        self.assertAlmostEqual(left, -right)
+
+        self.rover.auto_stop = False
+        self.hold(0, 1, 0.2, 0.3)
+        self.assertGreater(min(self.speeds()), 0)
+        self.rover.auto_stop = True  # Switched on while already moving.
+        self.hold(0, 1, 0.2, 0.3)
+        self.assertEqual(self.speeds(), (0, 0))
+        sensor.level = 1.0
+        self.hold(0, 1, 0.2, 0.3)
+        self.assertGreater(min(self.speeds()), 0)
+
+    def test_auto_stop_leaves_a_gap_at_every_speed(self):
+        for speed in (0.2, 0.6):
+            self.rover._pose = (1.55 if speed == 0.2 else 1.2, 0.0, 0.0)  # A post is 2 m along.
+            time.sleep(0.25)
+            self.hold(0, 1, speed, 2.2)
+            self.assertEqual(self.speeds(), (0, 0))
+            self.assertGreaterEqual(self.rover.state()["distance"], 0.15)
+            self.assertLessEqual(self.rover.state()["distance"], 0.36)
+
+    def test_camera_mount_directions_and_limits(self):
+        self.rover.look(500, 20)
+        time.sleep(1.0)
+        servos = self.rover._pan_tilt
+        self.assertAlmostEqual(servos.pan_servo.target_angle, PAN_LIMIT / SERVO_SCALE)
+        self.assertAlmostEqual(servos.tilt_servo.target_angle, -20 / SERVO_SCALE)
+
+    def test_tilt_always_finishes_upwards(self):
+        def path(tilt):
+            seen = []
+            self.rover.look(0, tilt)
+            end = time.monotonic() + 1.2
+            while time.monotonic() < end:
+                angle = round(-self.rover._pan_tilt.tilt_servo.target_angle * SERVO_SCALE)
+                if not seen or seen[-1] != angle:
+                    seen.append(angle)
+                time.sleep(0.01)
+            return seen
+
+        path(0)
+        self.assertEqual(path(20)[-1:], [20])  # Going up needs nothing extra.
+        self.assertEqual(path(5)[-3:], [5, -5, 5])
+        self.assertEqual(path(-39)[-1], -39)  # Never dips past the limit.
+        self.assertGreaterEqual(min(path(-35)), -39)
+
+
+class MissingPartsTest(unittest.TestCase):
+    def test_works_with_nothing_plugged_in(self):
+        rover = Rover(problems={"drive": "unplugged"})
+        rover.start()
+        self.addCleanup(rover.close)
+        rover.drive(0, 1, 1)
+        rover.look(10, 10)
+        rover.say("hello")
+        time.sleep(0.2)
+        self.assertEqual(rover.state()["problems"], {"drive": "unplugged"})
+
+    def test_gauge(self):
+        readings = [89, OSError("no answer"), 88]
+
+        def read():
+            reading = readings.pop(0) if len(readings) > 1 else readings[0]
+            if isinstance(reading, Exception):
+                raise reading
+            return reading
+
+        with self.assertLogs("rover", "ERROR"):
+            gauge = Gauge("battery", read, every=0.1)
+            time.sleep(0.05)
+            self.assertEqual(gauge.level, 89)
+            time.sleep(0.1)
+            self.assertIsNone(gauge.level)
+        time.sleep(0.1)
+        self.assertEqual(gauge.level, 88)
+
+    def test_line_settings_are_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder) / "guide.json"
+            rover = Rover(guide_file=file)
+            self.assertEqual(rover._guide, GUIDE)
+            rover.set_guide(height=0.15, tilt=-99, width=0.3)
+            self.assertEqual(Rover(guide_file=file)._guide, {"height": 0.15, "tilt": -30, "width": 0.3})
+            file.write_text("oops")
+            with self.assertLogs("rover", "WARNING"):
+                self.assertEqual(Rover(guide_file=file)._guide, GUIDE)
+
+    def test_camera_feed(self):
+        class Image:
+            def convert(self, mode):
+                return self
+
+            def save(self, buffer, format, quality):
+                buffer.write(b"picture")
+
+        class Camera:
+            on_frame = None
+
+        camera = Camera()
+        feed = CameraFeed(camera)
+        self.assertIsNone(feed.frame(0, timeout=0.01))
+        camera.on_frame(Image())
+        self.assertEqual(feed.frame(0), (1, b"picture"))
+        self.assertIsNone(feed.frame(1, timeout=0.01))
+        self.assertEqual(feed.frame(900), (1, b"picture"))  # Server restarted.
+
+
+class WebTest(unittest.TestCase):
+    def setUp(self):
+        self.rover = simulator.connect()
+        self.rover.start()
+        self.server = make_server(self.rover, "127.0.0.1", 0)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.rover.close)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.connection = http.client.HTTPConnection(*self.server.server_address)
+        self.addCleanup(self.connection.close)
+
+    def call(self, method, path, body=None, headers=None):
+        self.connection.request(method, path, body, headers or {})
+        reply = self.connection.getresponse()
+        return reply.status, reply.read()
+
+    def drive(self, headers=None, **changes):
+        data = dict({"x": 0, "y": 1, "speed": 0.2, "client": "t", "seq": 1}, **changes)
+        return self.call("POST", "/drive", json.dumps(data), headers)[0]
+
+    def test_pages(self):
+        self.assertIn(b"Robot remote", self.call("GET", "/")[1])
+        self.assertTrue(json.loads(self.call("GET", "/state")[1])["simulated"])
+        self.assertEqual(json.loads(self.call("GET", "/state")[1])["battery"]["percent"], 76)
+        self.assertIn(b"<svg", self.call("GET", "/frame?after=0")[1])
+        self.assertEqual(self.call("GET", "/../server.py")[0], 404)
+
+    def test_drive(self):
+        self.assertEqual(self.drive(), 200)
+        self.assertNotEqual(self.rover._wanted_drive, STOPPED)
+
+    def test_distance_and_lines(self):
+        time.sleep(0.2)
+        state = json.loads(self.call("GET", "/state")[1])
+        self.assertAlmostEqual(state["distance"], 1.95)
+        self.rover._pose = (1.5, 0.0, 0.0)
+        time.sleep(0.2)
+        self.assertAlmostEqual(json.loads(self.call("GET", "/state")[1])["distance"], 0.45)
+        settings = {"height": 0.2, "tilt": 3, "width": 0.25}
+        self.assertEqual(self.call("POST", "/guide", json.dumps(settings))[0], 200)
+        guide = json.loads(self.call("GET", "/state")[1])["guide"]
+        self.assertEqual({key: guide[key] for key in settings}, settings)
+        self.assertEqual(self.call("POST", "/guide", '{"height": 1}')[0], 400)
+
+    def test_auto_stop_switch(self):
+        for on in (False, True):
+            self.assertEqual(self.call("POST", "/auto-stop", json.dumps({"on": on}))[0], 200)
+            self.assertIs(json.loads(self.call("GET", "/state")[1])["auto_stop"], on)
+        self.assertEqual(self.call("POST", "/auto-stop", '{"on": "no"}')[0], 400)
+        self.assertTrue(self.rover.auto_stop)
+
+    def test_refuses_bad_requests(self):
+        for bad in ({"x": float("nan")}, {"y": "fast"}, {"speed": None}, {"seq": True}):
+            self.assertEqual(self.drive(**bad), 400, bad)
+        self.assertEqual(self.call("POST", "/drive", "not json")[0], 400)
+        self.assertEqual(self.call("POST", "/say", '{"text": "  "}')[0], 400)
+        self.assertEqual(self.drive({"Origin": "http://elsewhere.example"}), 403)
+        self.assertEqual(self.rover._wanted_drive, STOPPED)
+        self.assertEqual(self.call("POST", "/say", "x" * 5000)[0], 413)
+
+    def test_faces(self):
+        def post(path, **data):
+            status, body = self.call("POST", path, json.dumps(data))
+            return status, json.loads(body)
+
+        self.assertEqual(post("/faces/test")[0], 400)  # Nobody added yet.
+        photo = base64.b64encode(b"p" * 9000).decode()
+        status, answer = post("/faces", name="Ada", greeting="Hi Ada", photo=photo)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.call("GET", "/faces/photo?id=" + answer["id"]), (200, b"p" * 9000))
+        self.assertEqual(self.call("GET", "/faces/photo?id=../people")[0], 404)
+        self.assertEqual(post("/faces/test")[1]["seen"], [{"name": "Ada", "likeness": 1.0}])
+        self.assertEqual(post("/faces", name="Bo", photo="!!")[0], 400)
+        self.assertEqual(post("/faces", name="Bo")[0], 400)
+        post("/faces/watch", on=True)
+        self.assertTrue(json.loads(self.call("GET", "/state")[1])["greeting"])
+        post("/faces/watch", on=False)
+        post("/faces/remove", id=answer["id"])
+        self.assertEqual(json.loads(self.call("GET", "/faces")[1]), {"people": []})
+        self.assertEqual(self.call("GET", "/faces/photo?id=" + answer["id"])[0], 404)
+
+
+class PretendEngine:
+    """Photos b"a" and b"b" are different people; view is who the camera sees."""
+
+    prints = {b"a": [1.0, 0.0], b"b": [0.0, 1.0]}
+    view = []
+
+    def learn(self, photo):
+        if photo not in self.prints:
+            raise FaceError("no face")
+        return self.prints[photo], photo
+
+    def look(self, picture):
+        return list(self.view)
+
+
+class GreeterTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.said = []
+        self.engine = PretendEngine()
+        self.greeter = self.make()
+
+    def make(self):
+        greeter = Greeter(lambda: "picture", self.said.append, lambda: self.engine,
+                          self.folder.name, every=0.05, again_after=0.6)
+        self.addCleanup(greeter.watch, False)
+        return greeter
+
+    def test_knows_people_and_strangers(self):
+        self.greeter.save("", "Ada", "", b"a")
+        self.greeter.save("", "Bo", "Yo Bo", b"b")
+        self.engine.view = [[0.9, 0.436], [-1.0, 0.0]]
+        self.assertEqual([face["name"] for face in self.greeter.test()["seen"]], ["Ada", None])
+        self.assertEqual(self.said, ["Hello, Ada!"])
+
+    def test_people_are_remembered_after_a_restart(self):
+        key = self.greeter.save("", "Ada", "", b"a")
+        self.greeter.save(key, "Ada", "Welcome back", b"b")
+        self.assertEqual(self.make().people(),
+                         [{"id": key, "name": "Ada", "greeting": "Welcome back", "photos": 2}])
+
+    def test_bad_photo_adds_nobody(self):
+        with self.assertRaises(FaceError):
+            self.greeter.save("", "Ada", "", b"a wall")
+        self.assertEqual(self.greeter.people(), [])
+
+    def test_greets_once_until_they_leave_and_return(self):
+        self.greeter.save("", "Ada", "Hi", b"a")
+        self.engine.view = [[1.0, 0.0]]
+        time.sleep(0.3)
+        self.assertEqual(self.said, [])  # Off until switched on.
+        self.greeter.watch(True)
+        time.sleep(1.0)
+        self.assertEqual(self.said, ["Hi"])  # Still there: not greeted again.
+        self.engine.view = []
+        time.sleep(1.0)
+        self.engine.view = [[1.0, 0.0]]
+        time.sleep(0.4)
+        self.assertEqual(self.said, ["Hi", "Hi"])
+        self.greeter.watch(False)
+
+    def test_watching_survives_a_fault(self):
+        self.greeter.save("", "Ada", "Hi", b"a")
+        good, self.engine.look = self.engine.look, None
+        with self.assertLogs("faces", "ERROR"):
+            self.greeter.watch(True)
+            time.sleep(0.4)
+        self.assertIsNotNone(self.greeter.problem)
+        self.engine.view, self.engine.look = [[1.0, 0.0]], good
+        time.sleep(0.5)
+        self.assertIsNone(self.greeter.problem)
+        self.assertEqual(self.said, ["Hi"])
+
+
+if __name__ == "__main__":
+    unittest.main()

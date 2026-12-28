@@ -105,17 +105,19 @@ button { cursor: pointer; }
 .tools button:disabled { opacity: .6; }
 #greet[aria-pressed=true] { background: var(--paper); color: var(--ink); }
 
-#panel {
+#panel, #lock {
   position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 1; overflow-y: auto; touch-action: pan-y;
   -webkit-overflow-scrolling: touch; background: var(--shell);
   padding: calc(12px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
 }
-#panel[hidden] { display: none; }
+#panel[hidden], #lock[hidden] { display: none; }
+#lock { z-index: 2; display: grid; place-content: center; gap: 14px; text-align: center; }
+#pin { width: 100%; height: 60px; font-size: 28px; letter-spacing: .2em; text-align: center; }
 #panel > * { max-width: 620px; margin: 0 auto 20px; }
 #panel header { display: flex; align-items: center; justify-content: space-between; }
 h2 { font-size: 26px; line-height: 1.1; }
 h3 { font-size: 18px; }
-#panel p { color: var(--soft); font-weight: 500; }
+#panel p, #lock p { color: var(--soft); font-weight: 500; }
 #people { list-style: none; padding: 0; display: grid; gap: 10px; }
 #people li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px; border-radius: 18px; background: var(--raised); }
 #people img { width: 56px; height: 56px; border-radius: 14px; object-fit: cover; background: var(--shell); }
@@ -267,6 +269,15 @@ h3 { font-size: 18px; }
   </form>
 </section>
 
+<form id="lock" aria-label="PIN" hidden>
+  <h2>Type the robot's PIN</h2>
+  <p>It is shown on the Pi when the program starts.<br>You only need to do this once on each device.</p>
+  <label class="hidden" for="pin">PIN</label>
+  <input class="box" id="pin" inputmode="numeric" maxlength="12" autocomplete="off" enterkeyhint="go">
+  <button class="pill">Unlock</button>
+  <p id="pinStatus" role="status"></p>
+</form>
+
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -277,13 +288,44 @@ const client = Math.random().toString(36).slice(2);
 function request(path, options = {}, ms = 4000) {
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), ms);
-  return fetch(path, { cache: "no-store", signal: stop.signal, ...options }).finally(() => clearTimeout(timer));
+  return fetch(path, { cache: "no-store", signal: stop.signal, ...options }).then(reply => {
+    if (reply.status !== 401) return reply;
+    lock();
+    throw Error("Type the robot's PIN first.");
+  }).finally(() => clearTimeout(timer));
 }
 function post(path, data, ms) {
   // keepalive lets a "stop" get through while the page is closing. Browsers
   // refuse it for anything over 64 KB, so photos must not use it.
   return request(path, { method: "POST", keepalive: path === "/drive", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }, ms);
 }
+
+/* ---- The PIN: asked for whenever the robot doesn't know this device ---- */
+let locked = false;
+function lock() {
+  if (locked) return;
+  locked = true;
+  letGo();
+  $("lock").hidden = false;
+  $("pin").focus();
+}
+$("lock").addEventListener("submit", async event => {
+  event.preventDefault();
+  const pin = $("pin").value.trim();
+  if (!pin) return $("pin").focus();
+  let problem = "";
+  try {
+    const reply = await post("/pin", { pin });
+    if (!reply.ok) problem = (await reply.json()).error;
+  } catch { problem = "That didn't reach the robot. Try again."; }
+  $("pinStatus").textContent = problem;
+  $("pin").value = "";
+  if (problem) return $("pin").focus();
+  $("pin").blur();
+  $("lock").hidden = true;
+  pictureAt = performance.now();
+  locked = false;
+});
 
 /* ---- Notices: the most important one wins ---- */
 const notices = {};
@@ -459,7 +501,7 @@ for (const type of ["pointerup", "pointercancel"]) picture.addEventListener(type
 const held = new Set();
 const axis = (plus, minus) => held.has(plus) - held.has(minus);
 function keys(event, down) {
-  if (!$("panel").hidden || event.target.id === "text" || event.target.type === "range" || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (locked || !$("panel").hidden || event.target.id === "text" || event.target.type === "range" || event.metaKey || event.ctrlKey || event.altKey) return;
   const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
   const driving = "wasd".includes(key), looking = key.startsWith("Arrow");
   if (looking && event.target.name === "speed") return;
@@ -786,7 +828,7 @@ async function watch() {
   const paint = picture.getContext("2d");
   let shown = 0;
   for (;;) {
-    if (document.hidden) { await sleep(300); continue; }
+    if (document.hidden || locked) { await sleep(300); continue; }
     try {
       const reply = await request("/frame?after=" + shown);
       if (reply.status !== 200) { await sleep(200); continue; }
@@ -851,7 +893,7 @@ $("reset").addEventListener("click", () => post("/reset-map", {}).catch(() => {}
 async function follow() {
   let misses = 0;
   for (;;) {
-    if (document.hidden) { await sleep(300); continue; }
+    if (document.hidden || locked) { await sleep(300); continue; }
     try {
       const reply = await request(`/state?trail_id=${trailId}&from=${trail.length}`, {}, 2000);
       const state = await reply.json();
@@ -883,7 +925,7 @@ async function follow() {
       $("look").classList.toggle("off", !!problems.pan_tilt);
       drawMap();
     } catch {
-      if (++misses > 1) {
+      if (!locked && ++misses > 1) {
         notice("offline", "Lost the robot. It stops by itself. Reconnecting…");
         showDistance(null);
         document.body.classList.add("stale");

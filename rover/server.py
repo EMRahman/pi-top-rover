@@ -4,13 +4,14 @@ On the Pi:
     python3 -m rover             # Then open the address it prints.
     python3 -m rover --dry-run   # A pretend robot, on any computer.
 
-Everyone on the same Wi-Fi can open the page, so use it at home and do not
-forward the port to the internet.
+The page asks for the PIN that is printed when the program starts. Nothing is
+encrypted, so use it at home and do not forward the port to the internet.
 """
 
 import argparse
 import base64
 import binascii
+import ipaddress
 import json
 import logging
 import math
@@ -20,12 +21,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+from .faces import DATA
+from .pin import Pin, TooManyTries
 from .robot import BusyError
 
 PAGE = Path(__file__).resolve().parent / "web" / "index.html"
 MAX_BODY = 4096
 MAX_PHOTO_BODY = 3_000_000
 MAX_TEXT = 200
+COOKIE = "rover"
+REMEMBER = 365 * 24 * 60 * 60  # Seconds before a device must type the PIN again.
+
+# Endings that home networks use and that no website can have.
+HOME_NAMES = (".local", ".lan", ".home", ".home.arpa", ".internal")
 
 
 def number(data, key, limit):
@@ -43,15 +51,57 @@ def words(data, key, longest):
     return " ".join(value.split())[:longest]
 
 
+def is_home_address(host):
+    """Did the browser ask for the robot itself, not for some website's name?
+
+    A website can point its own name at the robot, and the browser would then
+    let that site's page drive it. The name it asked for gives it away.
+    """
+    try:
+        name = (urlsplit("//" + host).hostname or "").rstrip(".")
+    except ValueError:
+        return False
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        return bool(name) and ("." not in name or name.endswith(HOME_NAMES))
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # Keep connections open: much less lag.
     disable_nagle_algorithm = True
     timeout = 60
-    rover = None  # Set by make_server().
+    rover = None  # These two are set by make_server().
+    pin = None
+
+    def refused(self, path):
+        """Turn away websites and anyone without the PIN. True if refused."""
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin")
+        if not is_home_address(host):
+            self.reply_json(403, {"error": "Open the robot by the address it prints when it starts"})
+        # Another website open in the same browser must not drive the robot.
+        elif origin and urlsplit(origin).netloc != host:
+            self.reply_json(403, {"error": "Wrong origin"})
+        elif path not in ("/", "/pin") and not self.pin.knows(self.cookie()):
+            self.reply_json(401, {"error": "Type the robot's PIN first"})
+        else:
+            return False
+        return True
+
+    def cookie(self):
+        for part in self.headers.get("Cookie", "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == COOKIE:
+                return value
+        return ""
 
     def do_GET(self):
         url = urlsplit(self.path)
         query = parse_qs(url.query)
+        if self.refused(url.path):
+            return
 
         def whole(name):
             text = query.get(name, ["0"])[0]
@@ -87,17 +137,20 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply_json(413, {"error": "Request too large"})
         body = self.rfile.read(int(length))
 
-        # Another website open in the same browser must not drive the robot.
-        origin = self.headers.get("Origin")
-        if origin and urlsplit(origin).netloc != self.headers.get("Host"):
-            return self.reply_json(403, {"error": "Wrong origin"})
+        if self.refused(self.path):
+            return
 
-        answer = {"ok": True}
+        answer, headers = {"ok": True}, None
         try:
             data = json.loads(body or b"{}")
             if not isinstance(data, dict):
                 raise ValueError("Expected a JSON object")
-            if self.path == "/drive":
+            if self.path == "/pin":
+                if not self.pin.check(words(data, "pin", 20)):
+                    return self.reply_json(403, {"error": "That isn't the PIN"})
+                headers = {"Set-Cookie": "{}={}; Max-Age={}; Path=/; HttpOnly; SameSite=Strict".format(
+                    COOKIE, self.pin.cookie, REMEMBER)}
+            elif self.path == "/drive":
                 self.rover.drive(
                     number(data, "x", 1), number(data, "y", 1),
                     abs(number(data, "speed", 1)),
@@ -124,6 +177,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply_json(404, {"error": "Not found"})
             else:
                 return self.reply_json(404, {"error": "Not found"})
+        except TooManyTries as error:
+            return self.reply_json(429, {"error": str(error)})
         except BusyError as error:
             return self.reply_json(503, {"error": str(error)})
         except ValueError as error:
@@ -131,7 +186,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             logging.exception("Request to %s failed", self.path)
             return self.reply_json(500, {"error": "That went wrong. The Pi's terminal has the details."})
-        self.reply_json(200, answer)
+        self.reply_json(200, answer, headers)
 
     def change_faces(self, data):
         greeter = self.rover.greeter
@@ -155,8 +210,8 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok": True}
         return None
 
-    def reply_json(self, status, data):
-        self.reply(status, json.dumps(data).encode(), "application/json")
+    def reply_json(self, status, data, headers=None):
+        self.reply(status, json.dumps(data).encode(), "application/json", headers)
 
     def reply(self, status, body, content_type, headers=None):
         self.send_response(status)
@@ -180,8 +235,8 @@ class Server(ThreadingHTTPServer):
         logging.debug("Connection to %s ended early", client_address, exc_info=True)
 
 
-def make_server(rover, host, port):
-    return Server((host, port), type("RoverHandler", (Handler,), {"rover": rover}))
+def make_server(rover, pin, host, port):
+    return Server((host, port), type("RoverHandler", (Handler,), {"rover": rover, "pin": pin}))
 
 
 def wifi_address():
@@ -221,13 +276,14 @@ def main():
     if hasattr(signal, "SIGHUP"):
         signal.signal(signal.SIGHUP, interrupted)
 
+    pin = Pin(DATA / "pin.json")
     rover = connect()
     try:
-        server = make_server(rover, args.host, args.port)
+        server = make_server(rover, pin, args.host, args.port)
         rover.start()
         shown = wifi_address() if args.host == "0.0.0.0" else args.host
-        print("\nOn your phone or tablet, open:  http://{}:{}\nCtrl+C to finish.\n".format(
-            shown, args.port), flush=True)
+        print("\nOn your phone or tablet, open:  http://{}:{}\nThe PIN is:  {}\nCtrl+C to finish.\n".format(
+            shown, args.port, pin.pin), flush=True)
         for name, problem in rover.state()["problems"].items():
             print("Not working: {} ({})".format(name, problem), flush=True)
         server.serve_forever()

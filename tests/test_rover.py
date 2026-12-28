@@ -12,8 +12,9 @@ from pathlib import Path
 
 from rover import simulator
 from rover.faces import FaceError, Greeter
+from rover.pin import WRONG_TRIES, Pin
 from rover.robot import DRIVE_TIMEOUT, GUIDE, PAN_LIMIT, SERVO_SCALE, STOPPED, CameraFeed, Gauge, Rover
-from rover.server import make_server
+from rover.server import is_home_address, make_server
 
 
 class RoverTest(unittest.TestCase):
@@ -227,7 +228,11 @@ class WebTest(unittest.TestCase):
     def setUp(self):
         self.rover = simulator.connect()
         self.rover.start()
-        self.server = make_server(self.rover, "127.0.0.1", 0)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.pin = Pin(Path(folder.name) / "pin.json")
+        self.cookie = "other=1; rover=" + self.pin.cookie
+        self.server = make_server(self.rover, self.pin, "127.0.0.1", 0)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.rover.close)
         self.addCleanup(self.server.server_close)
@@ -236,7 +241,7 @@ class WebTest(unittest.TestCase):
         self.addCleanup(self.connection.close)
 
     def call(self, method, path, body=None, headers=None):
-        self.connection.request(method, path, body, headers or {})
+        self.connection.request(method, path, body, dict({"Cookie": self.cookie}, **headers or {}))
         reply = self.connection.getresponse()
         return reply.status, reply.read()
 
@@ -250,6 +255,51 @@ class WebTest(unittest.TestCase):
         self.assertEqual(json.loads(self.call("GET", "/state")[1])["battery"]["percent"], 76)
         self.assertIn(b"<svg", self.call("GET", "/frame?after=0")[1])
         self.assertEqual(self.call("GET", "/../server.py")[0], 404)
+
+    def test_nothing_private_without_the_pin(self):
+        for cookie in ("", "rover=", "rover=wrong", "rover=\xe9", "rover=" + self.pin.pin):
+            self.cookie = cookie
+            for path in ("/state", "/frame?after=0", "/faces", "/faces/photo?id=x", "/nothing"):
+                self.assertEqual(self.call("GET", path)[0], 401, path)
+            for path in ("/drive", "/look", "/say", "/guide", "/auto-stop", "/reset-map", "/faces",
+                         "/faces/remove", "/faces/test", "/faces/watch", "/pin/"):
+                self.assertEqual(self.call("POST", path, "{}")[0], 401, path)
+            self.assertEqual(self.call("GET", "/")[0], 200)  # The page itself, to type the PIN on.
+        self.assertEqual(self.rover._wanted_drive, STOPPED)
+
+    def test_typing_the_pin(self):
+        self.cookie = ""
+        self.connection.request("POST", "/pin", json.dumps({"pin": self.pin.pin}))
+        reply = self.connection.getresponse()
+        reply.read()
+        self.assertEqual(reply.status, 200)
+        cookie = reply.getheader("Set-Cookie")
+        self.assertIn("HttpOnly; SameSite=Strict", cookie)
+        self.cookie = cookie.split(";")[0]
+        self.assertEqual(self.call("GET", "/state")[0], 200)
+
+    def test_guessing_the_pin(self):
+        known, self.cookie = self.cookie, ""
+        for _ in range(WRONG_TRIES):
+            self.assertEqual(self.call("POST", "/pin", '{"pin": "x"}')[0], 403)
+        right = json.dumps({"pin": self.pin.pin})
+        self.assertEqual(self.call("POST", "/pin", right)[0], 429)  # Even the right one waits,
+        self.cookie = known
+        self.assertEqual(self.call("GET", "/state")[0], 200)  # but known devices carry on.
+        self.pin._wrong = [when - 61 for when in self.pin._wrong]
+        self.assertEqual(self.call("POST", "/pin", right)[0], 200)
+
+    def test_refuses_a_website_pointing_its_name_at_the_robot(self):
+        fake = {"Host": "evil.example:8080", "Origin": "http://evil.example:8080"}
+        self.assertEqual(self.drive(fake), 403)
+        self.assertEqual(self.call("POST", "/pin", "{}", fake)[0], 403)
+        for path in ("/", "/state", "/faces"):
+            self.assertEqual(self.call("GET", path, headers={"Host": "evil.example"})[0], 403)
+        self.assertEqual(self.rover._wanted_drive, STOPPED)
+        for host in ("192.168.1.20:8080", "[fe80::1]:8080", "localhost", "pi-top", "pi-top.local:8080", "PI-TOP.LAN."):
+            self.assertTrue(is_home_address(host), host)
+        for host in ("", ":8080", "evil.example", "pi-top.local.evil.example", "192.168.1.20.evil.example", "[", "evillocal.com"):
+            self.assertFalse(is_home_address(host), host)
 
     def test_drive(self):
         self.assertEqual(self.drive(), 200)
@@ -304,6 +354,35 @@ class WebTest(unittest.TestCase):
         post("/faces/remove", id=answer["id"])
         self.assertEqual(json.loads(self.call("GET", "/faces")[1]), {"people": []})
         self.assertEqual(self.call("GET", "/faces/photo?id=" + answer["id"])[0], 404)
+
+
+class PinTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.file = Path(folder.name) / "data" / "pin.json"
+
+    def test_kept_private_and_after_a_restart(self):
+        pin = Pin(self.file)
+        self.assertRegex(pin.pin, "^[0-9]{6}$")
+        self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
+        self.assertEqual((Pin(self.file).pin, Pin(self.file).cookie), (pin.pin, pin.cookie))
+
+    def test_new_pin_forgets_old_devices(self):
+        old = Pin(self.file)
+        self.file.write_text(json.dumps(dict(json.loads(self.file.read_text()), pin="2468")))
+        new = Pin(self.file)
+        self.assertTrue(new.check("2468"))
+        self.assertFalse(new.knows(old.cookie))
+
+    def test_damaged_file_never_means_no_pin(self):
+        Pin(self.file)
+        key = "ab" * 32
+        for bad in ("", "{}", "[]", '{"pin": "", "key": "%s"}' % key, '{"pin": "12", "key": "%s"}' % key,
+                    '{"pin": "123456", "key": ""}', '{"pin": 0123, "key": "%s"}' % key):
+            self.file.write_text(bad)
+            with self.assertRaises(SystemExit, msg=bad):
+                Pin(self.file)
 
 
 class PretendEngine:

@@ -6,10 +6,10 @@ you can try it without a robot.
 
 | Folder | What's in it |
 | --- | --- |
-| `rover/` | The program: `server.py` (web server), `robot.py` (motors, camera, sensors), `faces.py`, `simulator.py` and the page in `web/` |
+| `rover/` | The program: `server.py` (web server), `robot.py` (motors, camera, sensors), `faces.py`, `pin.py`, `simulator.py` and the page in `web/` |
 | `examples/` | `robot_moves.py`, a small first program: type a command, the robot makes one short move |
 | `tests/` | Tests, which need no robot |
-| `data/` | Made on the robot: saved faces, face models and settings. Git ignores it |
+| `data/` | Made on the robot: saved faces, face models, settings and the PIN. Git ignores it |
 
 ## Drive it from a tablet
 
@@ -22,7 +22,8 @@ sudo apt install espeak-ng     # once, to give the robot a voice
 python3 -m rover
 ```
 
-Open the address it prints on any phone or tablet on the same Wi-Fi. In Safari,
+Open the address it prints on any phone or tablet on the same Wi-Fi, and type the
+PIN it prints. Each device only has to do that once. In Safari,
 Share > Add to Home Screen makes it full screen. Ctrl+C on the Pi stops it.
 
 | To do this | Touch | Keyboard |
@@ -106,15 +107,17 @@ python3 -m unittest
 - **Drives or turns the wrong way:** check the ports at the top of `rover/robot.py` (M3 left, M0 right).
 - **Camera turns the wrong way, or not at all:** check the ports at the top of `rover/robot.py` (S0 pan, S3 tilt).
 - **The camera should turn further, or less:** change `PAN_LIMIT` and `TILT_LIMIT` at the top of `rover/robot.py`. The motors allow up to 90, but make sure the mount and cable don't catch.
+- **You want a different PIN:** change `pin` in `data/pin.json` on the Pi (4 to 12 digits) and restart. Every device then has to type the new one.
 - **Something is not working:** the page names the part, and the Pi's terminal has the details.
 
 ## Security
 
-This is made for a home Wi-Fi you trust. There is no password and no encryption:
-anyone on your Wi-Fi can open the page, drive the robot, watch the camera, and
-see or change the saved faces. So:
+This is made for a home Wi-Fi you trust. Only devices that know the PIN can drive
+the robot, watch the camera, or see and change the saved faces, and other websites
+can't reach it through your browser. But nothing is encrypted, so someone skilled
+on the same Wi-Fi could still listen in. So:
 
 - Do not forward the port to the internet.
 - Do not use it on public, school or shared Wi-Fi.
 - Stop the program when you are not using it.
-- Never commit the `data/` folder. It holds people's faces.
+- Never commit the `data/` folder. It holds people's faces and the PIN.

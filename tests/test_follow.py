@@ -490,10 +490,17 @@ class OutlineTest(RoomTest):
         self.assertLess(slowest, 0.1)
         self.assertIsNone(shown)
         self.assertTrue(room.greeter._engine_lock.locked())  # The look was going on all that time.
-        room.greeter.follow(False)
         room.ready.set()
-        time.sleep(0.4)
-        self.assertIsNone(self.marks(room))  # It was switched off before the look was done.
+        self.wait_for(lambda: self.marks(room) == [True])
+
+        room.ready.clear()
+        used = len(room.used)
+        self.wait_for(lambda: len(room.used) > used)
+        room.greeter.follow(False)  # Before the look is done.
+        room.ready.set()
+        for _ in range(8):
+            self.assertIsNone(self.marks(room))
+            time.sleep(0.05)
 
     def test_pointing_follows_the_mount_and_the_whole_robot(self):
         room = Room(self)

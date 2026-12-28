@@ -1644,6 +1644,7 @@ class BrowserTest(unittest.TestCase):
                       and self.rover._pan_tilt.tilt_servo.angle == 0)
         self.rover.distance = None  # So that nothing but the path lines is drawn as well as outlines.
         self.page("document.getElementById('showLines').click()")
+        self.wait_for(lambda: self.page(self.OUTLINE)["white"] is None)  # Drawn again, without "1 m".
         self.rover.greeter.save("", "Ada", "Hi", b"photo")
         there = list(degrees)
         self.rover.camera.person.place = lambda: there and (
@@ -1759,11 +1760,12 @@ class BrowserTest(unittest.TestCase):
             self.browser("click", "#greet")
             return lambda: self.browser("click", "#greet")
 
-        def lose(path):
+        def lose(path):  # As when Wi-Fi drops: no answer, until the page gives up waiting.
             self.page("""{
                 window.send = window.send || window.fetch;
                 window.fetch = (path, options) => path.startsWith("%s")
-                    ? Promise.reject(new Error("offline")) : window.send(path, options);
+                    ? new Promise((_, fail) => options.signal.addEventListener("abort", () => fail(new Error("offline"))))
+                    : window.send(path, options);
             }""" % path)
             return lambda: self.page("window.fetch = window.send")
 
@@ -1793,6 +1795,7 @@ class BrowserTest(unittest.TestCase):
         self.add_person(0)
         self.browser("click", "#followFace")
         self.wait_for(lambda: self.page(self.OUTLINE)["marks"])
+        time.sleep(0.3)  # So that the photo is of a picture that came after the outline.
         self.browser("click", "#shoot")
         self.wait_for(lambda: self.page("!document.getElementById('photo').hidden"))
         self.assertTrue(self.has_outline())

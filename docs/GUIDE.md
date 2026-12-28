@@ -22,11 +22,12 @@ or home screen icon, add it again to see the new robot icon). Ctrl+C on the Pi s
 
 | To do this | Touch | Keyboard |
 | --- | --- | --- |
-| Drive | Left pad: tap or hold an arrow, or slide any way | W A S D |
+| Drive | Driving pad (a wheel in the middle): tap or hold an arrow, or slide any way | W A S D |
 | Stop at once | Let go | Space or Escape, or let go |
-| Turn the camera | Right pad, or swipe on the picture | Arrow keys |
-| See the camera's angle | Scales on the picture: sideways along the bottom, up and down on the right. The ends show how far it can go | |
-| Camera straight ahead | Tap the middle of the right pad | C |
+| Turn the camera | Camera pad (a camera in the middle), or swipe on the picture | Arrow keys |
+| See the camera's angle | Scales on the picture: sideways along the bottom, up and down at the edge next to the **Camera** section. The ends show how far it can go | |
+| Camera straight ahead | Tap the middle of the Camera pad | C |
+| Put driving on the other side | **Swap sides**, at the top of the **Camera** section | |
 | Refuse to drive into things | **Auto-stop**, on by default | |
 | Show or hide the path lines | **Lines** | |
 | See who's there | **Who's there?** looks once, greets anyone it knows, and shows how sure it is | |
@@ -37,6 +38,11 @@ or home screen icon, add it again to see the new robot icon). Ctrl+C on the Pi s
 | Put the robot to sleep | **Sleep** at the top (a moon on a phone). **Wake up** wakes it | |
 | Turn the robot off | Tap the battery, then **Turn off**. The power button on the pi-top starts it again | |
 | Take a photo | The camera button on the picture. Then press and hold the photo, or press **Save** | |
+
+**Driving** is on the right and **Camera** on the left. If you would rather have them the
+other way round, press **Swap sides**. Each phone, tablet or computer remembers its own
+choice. The keys stay the same. If the robot is moving when you swap, it stops: let go,
+then press again.
 
 The robot has eyes on its little screen while someone is using it. They blink, look
 where the camera looks, smile when it greets someone and open wide when **Auto-stop**

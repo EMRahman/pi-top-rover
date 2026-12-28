@@ -35,6 +35,7 @@ def find_chrome():
 
 NODE, CHROME = shutil.which("node"), find_chrome()
 W, S, LEFT = ("KeyW", "w"), ("KeyS", "s"), ("ArrowLeft", "ArrowLeft")
+D, RIGHT, TAB = ("KeyD", "d"), ("ArrowRight", "ArrowRight"), ("Tab", "Tab")
 SPACE, ESCAPE = ("Space", " "), ("Escape", "Escape")
 CONTROL, ALT, CMD = ("ControlLeft", "Control"), ("AltLeft", "Alt"), ("MetaLeft", "Meta")
 
@@ -840,6 +841,229 @@ class BrowserTest(unittest.TestCase):
             self.assertTrue(self.is_on_top("wake"))
         self.wake()
         self.assertTrue(self.shown("panel"))  # And it is still there afterwards.
+
+    # --- Which side driving is on -------------------------------------------
+
+    def driving_side(self):
+        """Where the driving and camera pads really are on the screen."""
+        drive, look = self.page("""["drive", "look"].map(id => {
+            const box = document.getElementById(id).getBoundingClientRect();
+            return box.left + box.width / 2 < innerWidth / 2 ? "left" : "right";
+        })""")
+        self.assertNotEqual(drive, look)
+        return drive
+
+    def swap(self):
+        before = self.driving_side()
+        self.browser("click", "#swap")
+        self.wait_for(lambda: self.driving_side() != before)
+        time.sleep(0.7)  # The sections can't be pressed for a moment.
+
+    def reload(self):
+        self.page("window.old = true")
+        self.page("location.reload()")
+        self.wait_for(lambda: self.page("!window.old && document.readyState === 'complete'"))
+        self.wait_for(lambda: self.page("document.getElementById('notice').textContent") == "Practice robot")
+
+    def assert_everything_works(self):
+        """Pads and keys do what they say, and right is right."""
+        for name, begin, end in (("touch", lambda: self.browser("touch", "#drive", 0.7, 0), lambda: self.browser("lift")),
+                                 ("keys", lambda: self.press(D), lambda: self.release(D))):
+            with self.subTest("driving", by=name, side=self.driving_side()):
+                look = self.rover._wanted_look
+                begin()
+                self.assert_drives()
+                self.assertGreater(*self.wheels())  # The left wheel goes faster: it turns right.
+                end()
+                self.assert_stops()
+                self.assertEqual(self.rover._wanted_look, look)
+        for name, begin, end in (("touch", lambda: self.browser("touch", "#look", 0.7, 0), lambda: self.browser("lift")),
+                                 ("keys", lambda: self.press(RIGHT), lambda: self.release(RIGHT))):
+            with self.subTest("camera", by=name, side=self.driving_side()):
+                self.told.clear()
+                begin()
+                self.wait_for(lambda: self.rover._wanted_look[0] < -10)  # Counted up to the left.
+                end()
+                self.wait_for(lambda: "right" in self.page("document.querySelector('#pan output').textContent"))
+                scale = self.page("parseFloat(document.querySelector('#pan b').style.left)")
+                self.assertGreater(scale, 50)
+                time.sleep(0.2)
+                self.browser("touch", "#look")  # The middle of the pad.
+                self.browser("lift")
+                self.wait_for(lambda: self.rover._wanted_look == (0, 0))
+                self.assertEqual(self.told, [])
+
+    def test_driving_is_on_the_right_until_sides_are_swapped(self):
+        self.assertEqual(self.driving_side(), "right")
+        self.assert_everything_works()
+        self.swap()
+        self.assertEqual(self.driving_side(), "left")
+        self.assert_everything_works()
+
+        # It is remembered, and the page never shows the wrong way round first.
+        self.browser("runFirst", """
+            window.sides = [];
+            requestAnimationFrame(function look() {
+                const pad = document.getElementById("drive");
+                if (pad) sides.push(pad.getBoundingClientRect().left < innerWidth / 2);
+                if (sides.length < 20) requestAnimationFrame(look);
+            });""")
+        self.addCleanup(self.browser, "runFirst")
+        self.reload()
+        self.assertEqual(self.driving_side(), "left")
+        self.wait_for(lambda: self.page("sides.length") == 20)
+        self.assertTrue(all(self.page("sides")))
+        self.swap()
+        self.reload()
+        self.assertEqual(self.driving_side(), "right")
+
+    def test_sides_work_where_storage_is_blocked(self):
+        self.browser("runFirst", """window.wrong = [];
+            addEventListener("error", event => wrong.push(event.message));
+            Object.defineProperty(window, "localStorage", {
+                get() { throw new DOMException("blocked", "SecurityError"); } });""")
+        self.addCleanup(self.browser, "runFirst")
+        self.reload()
+        self.assertEqual(self.page("(() => { try { return !localStorage; } catch { return 'blocked'; } })()"), "blocked")
+        self.assertEqual(self.driving_side(), "right")
+        self.swap()
+        self.assertEqual(self.driving_side(), "left")
+        self.assertEqual(self.page("wrong"), [])
+        self.assert_everything_works()
+
+    def test_swapping_stops_the_robot_until_a_new_press(self):
+        self.page("""{
+            const send = window.fetch;
+            window.touched = null;
+            window.fetch = (path, options) => {
+                if (path.startsWith("/state")) touched = path.includes("touched=1");
+                return send(path, options);
+            };
+        }""")
+        for side in ("left", "right"):  # Where driving goes.
+            with self.subTest("finger", to=side):
+                self.browser("touch", "#drive", 0, 0.7)
+                self.assert_drives()
+                self.browser("tapWithAnotherFinger", "#swap")
+                self.assert_stops()
+                self.assertEqual(self.driving_side(), side)
+                look = self.rover._wanted_look
+                time.sleep(0.3)
+                self.told.clear()
+                for pad in ("#look", "#drive", "#look"):  # The finger is still down, and wanders.
+                    self.browser("slide", pad, 0, 0.7)
+                    self.browser("slide", pad, 0.7, 0)
+                self.assert_stops()
+                self.browser("lift")
+                self.assertEqual((self.told, self.rover._wanted_look), ([], look))
+                self.wait_for(lambda: self.page("touched") is False)  # Or it would never fall asleep.
+                self.browser("touch", "#drive", 0, 0.7)
+                self.assert_drives()
+                self.browser("lift")
+                self.assert_stops()
+
+        for side in ("left", "right"):
+            with self.subTest("key", to=side):
+                self.press(W)
+                self.assert_drives()
+                self.browser("click", "#swap")
+                self.assert_stops()
+                self.assertEqual(self.driving_side(), side)
+                self.told.clear()
+                self.browser("press", *W, True)
+                self.assert_stops()
+                self.release(W)
+                self.assertEqual(self.told, [])
+                self.press(W)
+                self.assert_drives()
+                self.release(W)
+                self.assert_stops()
+
+        for name, begin, move, end in (
+                ("pad", lambda: self.browser("touch", "#look", 0.7, 0), lambda: self.browser("slide", "#look", 0.8, 0),
+                 lambda: self.browser("lift")),
+                ("swipe", lambda: self.browser("touch", "#picture", 0, -0.2), lambda: self.browser("slide", "#picture", 0.5, 0.2),
+                 lambda: self.browser("lift")),
+                ("key", lambda: self.press(RIGHT), lambda: self.browser("press", *RIGHT, True), lambda: self.release(RIGHT))):
+            with self.subTest("turning the camera", by=name):
+                begin()
+                self.browser("click", "#swap")
+                time.sleep(0.7)
+                look = self.rover._wanted_look
+                move()
+                time.sleep(0.3)
+                self.assertEqual(self.rover._wanted_look, look)
+                end()
+
+    def test_a_quick_second_tap_on_swap_sides_does_nothing_else(self):
+        at = self.page("""(() => {
+            const box = document.getElementById("swap").getBoundingClientRect();
+            return [box.left + box.width / 2, box.top + box.height / 2];
+        })()""")
+        self.browser("click", "#swap")
+        self.assertFalse(self.page("Boolean(document.elementFromPoint({}, {}).closest('.grip'))".format(*at)))
+        time.sleep(0.7)
+        self.assertTrue(self.page("Boolean(document.elementFromPoint({}, {}).closest('.drive'))".format(*at)))
+        self.assertEqual(self.driving_side(), "left")
+
+    def test_tab_follows_the_screen(self):
+        driving, camera = ["speed", "showLines", "openAdjust", "autoStop"], ["swap", "reset"]
+        for order in (camera + driving, driving + camera):
+            self.page("document.getElementById('shoot').focus()")
+            seen = []
+            for _ in order:
+                self.press(TAB)
+                self.release(TAB)
+                seen.append(self.page("document.activeElement.name || document.activeElement.id"))
+            self.assertEqual(seen, order)
+            self.swap()
+            self.assertEqual(self.page("document.activeElement.id"), "swap")
+
+    def test_both_layouts_fit_every_screen(self):
+        self.addCleanup(self.browser, "size")
+        # The pads and the picture were this wide before the sections had headings.
+        sizes = {(320, 568): (160, 211), (568, 320): (140, 240), (390, 664): (160, 339), (390, 844): (160, 390),
+                 (844, 390): (140, 435), (820, 1180): (210, 816), (1180, 820): (210, 712), (1280, 800): (210, 812)}
+        for side in ("right", "left"):
+            self.assertEqual(self.driving_side(), side)
+            for size, (pad, picture) in sizes.items():
+                with self.subTest(size=size, driving=side):
+                    self.browser("size", *size)
+                    self.wait_for(lambda: self.page("[innerWidth, innerHeight]") == list(size))
+                    self.assertEqual(self.driving_side(), side)
+                    seen = self.page("""(() => {
+                        const box = at => {
+                            const { left, top, right, bottom } = document.querySelector(at).getBoundingClientRect();
+                            return [left, top, right, bottom];
+                        };
+                        const view = document.querySelector(".view").getBoundingClientRect();
+                        return {
+                            grips: ["#driving", ".speed", "#showLines", "#openAdjust", "#autoStop", "#drive"].map(box),
+                            camera: ["#turning", "#swap", ".map", "#look"].map(box),
+                            lift: box("#lift"), shoot: box("#shoot"), view: box(".view"),
+                            picture: Math.min(view.width, view.height * 4 / 3),
+                        };
+                    })()""")
+                    for group in ("grips", "camera"):
+                        for i, one in enumerate(seen[group]):
+                            self.assertTrue(one[0] >= 0 and one[1] >= 0 and one[2] <= size[0] and one[3] <= size[1], one)
+                            for other in seen[group][i + 1:]:
+                                self.assertFalse(self.overlap(one, other), (one, other))
+                        self.assertAlmostEqual(seen[group][-1][2] - seen[group][-1][0], pad, delta=1)
+                        self.assertFalse(self.overlap(seen[group][0], seen["view"]))
+                    self.assertGreaterEqual(seen["picture"], picture - 1)
+                    self.assertFalse(self.overlap(seen["lift"], seen["shoot"]))
+                    middle = (seen["view"][0] + seen["view"][2]) / 2
+                    camera_first = seen["camera"][-1][0] < seen["grips"][-1][0]
+                    self.assertEqual(seen["lift"][0] < middle, camera_first)  # The scale is on the camera's side,
+                    self.assertEqual(seen["shoot"][0] > middle, camera_first)  # and the photo button on the other.
+            if side == "right":
+                self.browser("size")
+                self.swap()
+
+    @staticmethod
+    def overlap(a, b):
+        return a[0] < b[2] - 0.5 and b[0] < a[2] - 0.5 and a[1] < b[3] - 0.5 and b[1] < a[3] - 0.5
 
     def test_page_icons_decode_in_browser(self):
         loaded = self.page("""Promise.all([...document.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]')].map(

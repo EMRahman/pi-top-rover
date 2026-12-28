@@ -111,7 +111,8 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/":
             self.reply(200, PAGE.read_bytes(), "text/html; charset=utf-8")
         elif url.path == "/state":
-            self.reply_json(200, self.rover.state(whole("trail_id"), whole("from")))
+            self.rover.used()
+            self.reply_json(200, self.rover.state(whole("trail_id"), whole("from"), whole("objects")))
         elif url.path == "/frame":
             camera = self.rover.camera
             picture = camera.frame(whole("after")) if camera else None
@@ -170,6 +171,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(data.get("on"), bool):
                     raise ValueError("on must be true or false")
                 self.rover.auto_stop = data["on"]
+            elif self.path == "/turn-off":
+                self.rover.turn_off()
             elif self.path == "/reset-map":
                 self.rover.reset_map()
             elif self.path.startswith("/faces"):

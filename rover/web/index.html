@@ -11,7 +11,7 @@
 <style>
 :root {
   --shell: #17181c; --raised: #2a2c33; --paper: #fff; --soft: #b9bcc6;
-  --drive: #ffc62e; --look: #3b82f6; --ink: #17181c;
+  --drive: #e8dcc4; --look: #475569; --ink: #17181c;
   --pad: 160px; --gap: 14px;
 }
 * { box-sizing: border-box; min-width: 0; margin: 0; }
@@ -28,7 +28,7 @@ body {
 }
 button, input { font: inherit; border: 0; }
 button { cursor: pointer; }
-button, input, label { touch-action: manipulation; } /* No double-tap zoom. */
+a, button, input, label { touch-action: manipulation; } /* No double-tap zoom. */
 :focus-visible { outline: 3px solid var(--paper); outline-offset: 2px; }
 .drive :focus-visible { outline-color: var(--ink); }
 
@@ -42,14 +42,16 @@ button, input, label { touch-action: manipulation; } /* No double-tap zoom. */
 .box::placeholder { color: var(--soft); opacity: 1; }
 .pill { height: 44px; padding: 0 20px; border-radius: 22px; background: var(--paper); color: var(--ink); white-space: nowrap; }
 
-#battery { flex: none; display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+#battery { flex: none; height: 44px; padding: 0; background: none; color: inherit; display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
 #battery[hidden] { display: none; }
 #battery i { position: relative; width: 28px; height: 15px; padding: 2px; border: 2px solid var(--paper); border-radius: 5px; }
 #battery i::after { content: ""; position: absolute; right: -5px; top: 3px; width: 2px; height: 5px; border-radius: 1px; background: var(--paper); }
 #battery b { display: block; height: 100%; border-radius: 1px; background: var(--paper); }
 #battery.charging b { background: #4ade80; }
-#battery.low { color: #ff8a80; }
-#battery.low b { background: #ff5a4d; }
+#battery.low { color: #ffc62e; }
+#battery.low b { background: #ffc62e; }
+#battery.empty { color: #ff5a4d; }
+#battery.empty b { background: #ff5a4d; }
 
 /* What the robot sees */
 .view { grid-area: view; position: relative; min-height: 0; }
@@ -106,19 +108,28 @@ button, input, label { touch-action: manipulation; } /* No double-tap zoom. */
 .tools button:disabled { opacity: .6; }
 #greet[aria-pressed=true] { background: var(--paper); color: var(--ink); }
 
-#panel, #lock {
+#shoot {
+  position: absolute; left: 10px; top: 0; bottom: 0; margin: auto 0; width: 52px; height: 52px; padding: 12px;
+  border-radius: 50%; background: #17181cd9;
+}
+#shoot svg { display: block; fill: var(--paper); }
+
+#panel, #lock, #photo, #power {
   position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 1; overflow-y: auto; touch-action: pan-y;
   -webkit-overflow-scrolling: touch; background: var(--shell);
   padding: calc(12px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
 }
-#panel[hidden], #lock[hidden] { display: none; }
+#panel[hidden], #lock[hidden], #photo[hidden], #power[hidden] { display: none; }
+#photo, #power { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; }
+#photo img { min-height: 0; max-width: 100%; object-fit: contain; border-radius: 14px; -webkit-touch-callout: default; -webkit-user-select: auto; user-select: auto; }
+#photo a { display: grid; place-items: center; text-decoration: none; }
 #lock { z-index: 2; display: grid; place-content: center; gap: 14px; text-align: center; }
 #pin { width: 100%; height: 60px; font-size: 28px; letter-spacing: .2em; text-align: center; }
 #panel > * { max-width: 620px; margin: 0 auto 20px; }
 #panel header { display: flex; align-items: center; justify-content: space-between; }
 h2 { font-size: 26px; line-height: 1.1; }
 h3 { font-size: 18px; }
-#panel p, #lock p { color: var(--soft); font-weight: 500; }
+#panel p, #lock p, #photo p, #power p { color: var(--soft); font-weight: 500; }
 #people { list-style: none; padding: 0; display: grid; gap: 10px; }
 #people li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px; border-radius: 18px; background: var(--raised); }
 #people img { width: 56px; height: 56px; border-radius: 14px; object-fit: cover; background: var(--shell); }
@@ -133,6 +144,7 @@ h3 { font-size: 18px; }
 #photos::file-selector-button { font: inherit; border: 0; height: 44px; padding: 0 18px; margin-right: 12px; border-radius: 22px; background: var(--raised); color: var(--paper); }
 #photos::-webkit-file-upload-button { font: inherit; border: 0; height: 44px; padding: 0 18px; margin-right: 12px; border-radius: 22px; background: var(--raised); color: var(--paper); }
 .row { display: flex; gap: 10px; }
+#turnOff { background: #ff5a4d; }
 .row .plain { background: none; color: var(--paper); }
 [hidden] { display: none; }
 
@@ -197,7 +209,7 @@ h3 { font-size: 18px; }
 <body>
 
 <form id="say">
-  <div id="battery" role="img" hidden><i><b></b></i><span></span></div>
+  <button id="battery" type="button" hidden><i><b></b></i><span></span></button>
   <label class="hidden" for="text">What the robot should say</label>
   <input class="box" id="text" maxlength="200" autocomplete="off" enterkeyhint="send" placeholder="Make the robot say…">
   <button class="pill">Say it</button>
@@ -214,6 +226,9 @@ h3 { font-size: 18px; }
     <button class="pill toggle" id="greet" type="button" aria-pressed="false">Auto greet</button>
     <button class="pill" id="faces" type="button">Faces</button>
   </div>
+  <button id="shoot" type="button" aria-label="Take a photo">
+    <svg viewBox="0 0 24 24"><path d="M9 4 7.4 6H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-3.4L15 4zm3 4.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zm0 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/></svg>
+  </button>
   <section id="adjust" aria-label="Adjust the lines" hidden>
     <header><p>Measure the lens height and robot width with a ruler. Change Level only if the 1 m line still floats.</p>
       <button class="pill" id="adjusted" type="button">Done</button></header>
@@ -268,6 +283,19 @@ h3 { font-size: 18px; }
     <div class="row"><button class="pill" id="save">Save</button><button class="pill plain" id="cancel" type="button" hidden>Cancel</button></div>
     <p id="faceStatus" role="status"></p>
   </form>
+</section>
+
+<section id="photo" aria-label="Photo" hidden>
+  <img alt="The photo the robot just took">
+  <p>On a phone or tablet, press and hold the picture to save it to your photos.</p>
+  <div class="row"><a class="pill" id="savePhoto">Save</a><button class="pill plain" id="closePhoto" type="button">Done</button></div>
+</section>
+
+<section id="power" aria-label="Turn off" hidden>
+  <h2>Turn off the robot?</h2>
+  <p id="powerLevel"></p>
+  <p>To start it again, press the power button on the pi-top.</p>
+  <div class="row"><button class="pill" id="turnOff" type="button">Turn off</button><button class="pill plain" id="keepOn" type="button">Cancel</button></div>
 </section>
 
 <form id="lock" aria-label="PIN" hidden>
@@ -346,14 +374,31 @@ function showBattery(battery) {
   const box = $("battery");
   box.hidden = !battery;
   if (!battery) return;
-  const { percent, charging } = battery, low = percent <= 15 && !charging;
+  const { percent, charging } = battery, empty = percent <= 10 && !charging, low = percent <= 20 && !charging && !empty;
   box.querySelector("span").textContent = percent + "%";
   box.querySelector("b").style.width = percent + "%";
   box.classList.toggle("charging", charging);
   box.classList.toggle("low", low);
-  box.setAttribute("aria-label", `Robot battery ${percent}%${charging ? ", charging" : ""}`);
-  notice("battery", low && `The robot's battery is low (${percent}%). Charge it soon.`);
+  box.classList.toggle("empty", empty);
+  box.setAttribute("aria-label", `Robot battery ${percent}%${charging ? ", charging" : ""}. Turn off…`);
+  $("powerLevel").textContent = `The battery is at ${percent}%${charging ? " and charging" : ""}.`;
+  notice("battery", empty && `The robot's battery is very low (${percent}%). Charge it now.`);
 }
+
+/* ---- Turning the whole robot off: tap the battery, then say yes ---- */
+let turnedOff = false;
+$("battery").addEventListener("click", () => { letGo(); $("power").hidden = false; $("keepOn").focus(); });
+$("keepOn").addEventListener("click", () => { $("power").hidden = true; });
+$("turnOff").addEventListener("click", async () => {
+  $("turnOff").disabled = true;
+  try {
+    await send("/turn-off", {});
+    turnedOff = true;
+    notice("offline", "The robot is turning off…");
+  } catch (error) { flash(error.message); }
+  $("turnOff").disabled = false;
+  $("power").hidden = true;
+});
 
 /* ---- A pad: press an arrow, or slide a finger in any direction ---- */
 function pad(element, { start, move, end, centre }) {
@@ -502,7 +547,7 @@ for (const type of ["pointerup", "pointercancel"]) picture.addEventListener(type
 const held = new Set();
 const axis = (plus, minus) => held.has(plus) - held.has(minus);
 function keys(event, down) {
-  if (locked || !$("panel").hidden || event.target.id === "text" || event.target.type === "range" || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (locked || !$("panel").hidden || !$("photo").hidden || !$("power").hidden || event.target.id === "text" || event.target.type === "range" || event.metaKey || event.ctrlKey || event.altKey) return;
   const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
   const driving = "wasd".includes(key), looking = key.startsWith("Arrow");
   if (looking && event.target.name === "speed") return;
@@ -532,7 +577,9 @@ function letGo() {
 addEventListener("blur", letGo);
 addEventListener("pagehide", letGo);
 document.addEventListener("visibilitychange", () => { if (document.hidden) letGo(); });
-document.addEventListener("contextmenu", event => event.preventDefault());
+document.addEventListener("contextmenu", event => {
+  if (!event.target.closest("#photo img")) event.preventDefault(); // Holding a photo offers to save it.
+});
 
 /* iPhones zoom in on a double tap whatever the page asks for, and quick taps on
    the pads look like one. Cancelling the second tap stops that. Buttons and
@@ -541,7 +588,7 @@ let tappedAt = -1e9;
 document.addEventListener("touchend", event => {
   const quick = event.timeStamp - tappedAt < 400;
   tappedAt = event.timeStamp;
-  if (quick && event.cancelable && !event.target.closest("button, input, label")) event.preventDefault();
+  if (quick && event.cancelable && !event.target.closest("a, button, input, label")) event.preventDefault();
 }, { passive: false });
 document.addEventListener("dblclick", event => event.preventDefault());
 
@@ -835,7 +882,7 @@ $("person").addEventListener("submit", async event => {
 
 /* ---- Live picture: ask for the next one as soon as this one is drawn,
    so a slow network gives fewer pictures and never old ones. ---- */
-let pictureAt = performance.now();
+let pictureAt = performance.now(), painted = false;
 async function watch() {
   const paint = picture.getContext("2d");
   let shown = 0;
@@ -852,6 +899,7 @@ async function watch() {
           picture.width = image.width; picture.height = image.height;
         }
         paint.drawImage(image, 0, 0);
+        painted = true;
       } finally { URL.revokeObjectURL(url); }
       shown = +reply.headers.get("X-Frame");
       pictureAt = performance.now();
@@ -859,8 +907,25 @@ async function watch() {
   }
 }
 
+/* ---- Taking a photo: the newest picture, without the lines. It is only kept
+   if someone saves it, and nothing is stored on the robot. ---- */
+$("shoot").addEventListener("click", async () => {
+  if (!painted || document.body.classList.contains("stale")) return flash("There's no picture to take yet.");
+  letGo();
+  const photo = await new Promise(done => picture.toBlob(done, "image/jpeg", 0.95));
+  if (!photo) return flash("That photo didn't work. Try again.");
+  const now = new Date(), two = n => String(n).padStart(2, "0");
+  const image = document.querySelector("#photo img");
+  URL.revokeObjectURL(image.src);
+  image.src = $("savePhoto").href = URL.createObjectURL(photo);
+  $("savePhoto").download = `rover-${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}-${two(now.getHours())}${two(now.getMinutes())}${two(now.getSeconds())}.jpg`;
+  $("photo").hidden = false;
+});
+$("closePhoto").addEventListener("click", () => { $("photo").hidden = true; });
+
 /* ---- Where the robot is ---- */
-let trail = [], trailId = 0, pose = [0, 0, 0];
+let trail = [], trailId = 0, pose = [0, 0, 0], objects = [], objectsId = 0, blocked = false;
+let edges = null; // What the map shows. It eases, so that it doesn't jump about.
 function drawMap() {
   const canvas = $("map"), ratio = devicePixelRatio || 1;
   const width = canvas.clientWidth, height = canvas.clientHeight;
@@ -870,8 +935,13 @@ function drawMap() {
 
   // The robot counts metres forward and left; on the map forward is up.
   const points = [...trail, pose];
-  const across = points.map(p => -p[1]), up = points.map(p => p[0]);
-  const left = Math.min(...across), right = Math.max(...across), low = Math.min(...up), high = Math.max(...up);
+  const reach = distance === null ? 0 : distance + FRONT + AXLE;
+  const seen = [...points, ...objects];
+  if (reach) seen.push([pose[0] + reach * Math.cos(pose[2]), pose[1] + reach * Math.sin(pose[2])]);
+  const across = seen.map(p => -p[1]), up = seen.map(p => p[0]);
+  const fit = [Math.min(...across), Math.max(...across), Math.min(...up), Math.max(...up)];
+  edges = edges ? edges.map((edge, i) => edge + (fit[i] - edge) * 0.25) : fit;
+  const [left, right, low, high] = edges;
   const zoom = Math.min((width - 44) / Math.max(1, right - left), (height - 56) / Math.max(1, high - low));
   const X = m => width / 2 + (m - (left + right) / 2) * zoom;
   const Y = m => height / 2 - 6 - (m - (low + high) / 2) * zoom;
@@ -883,6 +953,11 @@ function drawMap() {
   for (let m = Math.ceil((low - height / zoom) / square) * square; Y(m) > 0; m += square) { c.moveTo(0, Y(m)); c.lineTo(width, Y(m)); }
   c.stroke();
 
+  // Things the distance sensor has seen on the way.
+  const block = Math.max(5, 0.1 * zoom);
+  c.fillStyle = "#ff9d7a";
+  for (const [ahead, side] of objects) c.fillRect(X(-side) - block / 2, Y(ahead) - block / 2, block, block);
+
   c.strokeStyle = "#ffc62e"; c.lineWidth = 3; c.lineJoin = c.lineCap = "round"; c.beginPath();
   points.forEach((p, i) => c[i ? "lineTo" : "moveTo"](X(-p[1]), Y(p[0])));
   c.stroke();
@@ -891,12 +966,13 @@ function drawMap() {
   c.rotate(-pose[2]);
   c.save();
   c.rotate(-aim.pan * Math.PI / 180);
-  c.fillStyle = "#3b82f6cc"; c.beginPath(); c.moveTo(0, 0);
+  c.fillStyle = "#a3b1c6cc"; c.beginPath(); c.moveTo(0, 0);
   c.arc(0, 0, 30, -Math.PI / 2 - 0.5, -Math.PI / 2 + 0.5); c.fill();
   c.restore();
-  if (distance !== null) {
-    const away = -(distance + FRONT + AXLE) * zoom;
-    c.strokeStyle = shade(distance); c.lineWidth = 4; c.beginPath(); c.moveTo(-9, away); c.lineTo(9, away); c.stroke();
+  if (reach) { // What is ahead right now, and the sensor's view of it.
+    const away = -reach * zoom, half = Math.max(8, 0.1 * zoom), colour = blocked ? "#ff5a4d" : shade(distance);
+    c.fillStyle = colour + "33"; c.beginPath(); c.moveTo(0, 0); c.lineTo(-half, away); c.lineTo(half, away); c.fill();
+    c.fillStyle = colour; c.fillRect(-half, away - 6, half * 2, 6);
   }
   c.fillStyle = "#fff"; c.beginPath(); c.moveTo(0, -11); c.lineTo(8, 8); c.lineTo(-8, 8); c.closePath(); c.fill();
 }
@@ -907,16 +983,19 @@ async function follow() {
   for (;;) {
     if (document.hidden || locked) { await sleep(300); continue; }
     try {
-      const reply = await request(`/state?trail_id=${trailId}&from=${trail.length}`, {}, 2000);
+      const reply = await request(`/state?trail_id=${trailId}&from=${trail.length}&objects=${objectsId}`, {}, 2000);
       const state = await reply.json();
+      if (misses > 1) turnedOff = false; // It is back.
       misses = 0;
       if (state.trail_id !== trailId) { trailId = state.trail_id; trail = []; }
       trail = trail.slice(0, state.trail_from).concat(state.trail);
+      if (state.objects) { objects = state.objects; objectsId = state.objects_id; }
+      blocked = state.blocked;
       pose = state.pose; limits = state.limits;
       if (performance.now() - touchedLook > 1000) aim = { pan: state.look[0], tilt: state.look[1] };
       const { problems } = state;
       const frozen = performance.now() - pictureAt > 2000;
-      notice("offline", "");
+      notice("offline", turnedOff && "The robot is turning off…");
       showBattery(state.battery);
       showDistance(state.distance);
       if (performance.now() - stopTouched > 1500) showAutoStop(state.auto_stop);
@@ -938,7 +1017,7 @@ async function follow() {
       drawMap();
     } catch {
       if (!locked && ++misses > 1) {
-        notice("offline", "Lost the robot. It stops by itself. Reconnecting…");
+        notice("offline", turnedOff ? "The robot is off. Press the power button on the pi-top to start it again." : "Lost the robot. It stops by itself. Reconnecting…");
         showDistance(null);
         document.body.classList.add("stale");
       }

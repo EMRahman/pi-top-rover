@@ -8,7 +8,7 @@ you can try it without a robot.
 
 | Folder | What's in it |
 | --- | --- |
-| `rover/` | The program: `server.py` (web server), `robot.py` (motors, camera, sensors), `faces.py`, `pin.py`, `simulator.py` and the page in `web/` |
+| `rover/` | The program: `server.py` (web server), `robot.py` (motors, camera, sensors), `faces.py` (recognising people), `face.py` (the robot's own eyes), `pin.py`, `simulator.py` and the page in `web/` |
 | `examples/` | `robot_moves.py`, a small first program: type a command, the robot makes one short move |
 | `systemd/` | Starts the program when the Pi starts, if you want that |
 | `tests/` | Tests, which need no robot |
@@ -32,18 +32,25 @@ Share > Add to Home Screen makes it full screen. Ctrl+C on the Pi stops it.
 
 | To do this | Touch | Keyboard |
 | --- | --- | --- |
-| Drive | Yellow pad: tap or hold an arrow, or slide any way | W A S D |
-| Turn the camera | Blue pad, or swipe on the picture | Arrow keys |
+| Drive | Left pad: tap or hold an arrow, or slide any way | W A S D |
+| Turn the camera | Right pad, or swipe on the picture | Arrow keys |
 | See the camera's angle | Scales on the picture: sideways along the bottom, up and down on the right. The ends show how far it can go | |
-| Camera straight ahead | Tap the middle of the blue pad | C |
+| Camera straight ahead | Tap the middle of the right pad | C |
 | Refuse to drive into things | **Auto-stop**, on by default | |
 | Show or hide the path lines | **Lines** | |
 | See who's there | **Who's there?** looks once, greets anyone it knows, and shows how sure it is | |
 | Greet people by itself | **Auto greet** looks every second | |
 | Add or remove people | **Faces** | |
 | Talk | Type at the top. It is spoken and shown on the robot's screen | |
+| Turn the robot off | Tap the battery, then **Turn off**. The power button on the pi-top starts it again | |
+| Take a photo | The camera button on the picture. Then press and hold the photo, or press **Save** | |
 
-The robot's battery level is at the top left, and turns red at 15%. To save it, the
+The robot has eyes on its little screen while someone is using it. They blink, look
+where the camera looks, smile when it greets someone and open wide when **Auto-stop**
+holds it back. Afterwards pi-top's own menu comes back.
+
+The robot's battery level is at the top left. It turns yellow at 20% and red at 10%. To
+save it, the
 camera is only on while a page is open and showing, or while **Auto greet** is on. It
 goes off after 30 seconds without either, and takes a moment to wake up again.
 
@@ -52,6 +59,11 @@ tablet loses its connection.
 
 The map is worked out from how far the wheels have turned, so it drifts when
 they slip. Put the robot back where it began and press Restart to start again.
+
+The map also shows what the distance sensor sees. The coloured block is what is ahead
+now: green, yellow, then red. Orange squares are things it saw earlier, within 1.5 m.
+They are rubbed out if it later sees straight through that spot. They are estimates: the
+sensor can't tell how wide something is, and they drift with the map.
 
 ## Start when the Pi starts
 
@@ -75,7 +87,8 @@ also starts again by itself if it crashes. To look after it:
 | Start it again | `systemctl --user start rover` |
 | No longer start with the Pi | `systemctl --user disable --now rover` |
 
-The Pi itself uses most of the power, so shut it down when you have finished.
+The Pi itself uses most of the power, so turn it off when you have finished: tap the
+battery on the page.
 
 ## Path lines and distance
 
@@ -145,7 +158,7 @@ To change the code and copy it to your own robot, see [AGENTS.md](AGENTS.md).
 ## Security
 
 This is made for a home Wi-Fi you trust. Only devices that know the PIN can drive
-the robot, watch the camera, or see and change the saved faces, and other websites
+the robot, turn it off, watch the camera, or see and change the saved faces, and other websites
 can't reach it through your browser. But nothing is encrypted, so someone skilled
 on the same Wi-Fi could still listen in. So:
 

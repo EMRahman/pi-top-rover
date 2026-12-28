@@ -2,8 +2,10 @@
 
 import base64
 import http.client
+import importlib.util
 import json
 import math
+import sys
 import tempfile
 import threading
 import time
@@ -12,9 +14,10 @@ from pathlib import Path
 from unittest import mock
 
 from rover import simulator
+from rover.face import Face, draw
 from rover.faces import FaceError, Greeter
 from rover.pin import WRONG_TRIES, Pin
-from rover.robot import DRIVE_TIMEOUT, GUIDE, PAN_LIMIT, SERVO_SCALE, STOPPED, CameraFeed, Gauge, Rover
+from rover.robot import DRIVE_TIMEOUT, GUIDE, PAN_LIMIT, SERVO_SCALE, STOPPED, BusyError, CameraFeed, Gauge, Rover, power_off
 from rover.server import is_home_address, main, make_server
 
 
@@ -138,6 +141,38 @@ class RoverTest(unittest.TestCase):
             self.assertEqual(self.speeds(), (0, 0))
             self.assertGreaterEqual(self.rover.state()["distance"], 0.15)
             self.assertLessEqual(self.rover.state()["distance"], 0.36)
+
+    def test_objects_on_the_map(self):
+        class Sensor:
+            level = 1.0
+
+        def objects():
+            time.sleep(0.4)
+            return self.rover.state()["objects"]
+
+        self.rover.distance = sensor = Sensor()
+        self.rover._pose = (0.5, 0.0, 0.0)
+        self.assertEqual(objects(), [[1.6, 0.0]])
+        self.rover._pose = (0.5, 0.0, math.pi / 2)  # Turned left: the first one is remembered.
+        self.assertEqual(objects(), [[1.6, 0.0], [0.5, 1.1]])
+        known = self.rover.state()["objects_id"]
+        self.assertIsNone(self.rover.state(objects_id=known)["objects"])  # Nothing new to send.
+
+        sensor.level = 1.4  # It can now see through where that was.
+        self.assertEqual(objects(), [[1.6, 0.0], [0.5, 1.5]])
+        sensor.level = 1.8  # Too far away to place on the map.
+        self.assertEqual(objects(), [[1.6, 0.0]])
+        self.rover._pose = (0.5, 0.0, 0.0)
+        sensor.level = None  # One missed echo rubs nothing out, but silence does.
+        self.assertIn([1.6, 0.0], objects())
+        time.sleep(1.0)
+        self.assertNotIn([1.6, 0.0], objects())
+
+        sensor.level = 0.5
+        self.assertTrue(objects())
+        sensor.level = None
+        self.rover.reset_map()
+        self.assertEqual(self.rover.state()["objects"], [])
 
     def test_camera_mount_directions_and_limits(self):
         self.rover.look(500, 20)
@@ -273,6 +308,81 @@ class CameraFeedTest(unittest.TestCase):
         self.assertEqual(self.log[:3], ["on", "off", "on"])
 
 
+class FaceTest(unittest.TestCase):
+    def wait_for(self, check):
+        end = time.monotonic() + 5
+        while not check() and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertTrue(check())
+
+    def test_program_runs_only_while_wanted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "out"
+            copy = "import sys; f = open(sys.argv[1], 'a')\nfor line in sys.stdin: f.write(line); f.flush()\nf.write('end')"
+            wanted = None
+            face = Face(lambda: wanted, (sys.executable, "-c", copy, str(out)))
+            time.sleep(0.3)
+            self.assertFalse(out.exists())
+            wanted = {"mood": "happy"}
+            self.wait_for(lambda: out.exists() and out.read_text() == '{"mood": "happy"}\n')
+            wanted = {"mood": "normal"}
+            self.wait_for(lambda: out.read_text().endswith('{"mood": "normal"}\n'))
+            wanted = None
+            self.wait_for(lambda: out.read_text().endswith("end"))
+            self.assertIsNone(face.problem)
+
+    def test_broken_screen_is_reported_and_tried_again(self):
+        with mock.patch("rover.face.RETRY", 0.1), mock.patch("rover.face.STARTED", 0.2), \
+                self.assertLogs("face", "ERROR"):
+            wanted = {}
+            face = Face(lambda: wanted, (sys.executable, "-c", "raise SystemExit(1)"))
+            self.wait_for(lambda: face.problem)
+            face._command = (sys.executable, "-c", "import sys; sys.stdin.read()")
+            self.wait_for(lambda: face.problem is None)
+            wanted = None
+            self.wait_for(lambda: face._child is None)
+
+    def test_expressions(self):
+        rover = Rover()
+        self.assertIsNone(rover.expression())  # Nobody is using it.
+        rover.used()
+        self.assertEqual(rover.expression(), {"mood": "normal", "text": None, "gaze": [0, 0]})
+        rover.look(PAN_LIMIT, 0)
+        self.assertEqual(rover.expression()["gaze"], [-1, 0])
+        rover._blocked = True
+        self.assertEqual(rover.expression()["mood"], "surprised")
+        rover.greet("Hi Ada")
+        self.assertEqual((rover.expression()["mood"], rover.expression()["text"]), ("happy", None))
+        rover.say("Beep")
+        self.assertEqual(rover.expression()["text"], "Beep")
+        with mock.patch("rover.robot.READ_TIME", 0):
+            self.assertIsNone(rover.expression()["text"])
+        with mock.patch("rover.robot.CAMERA_IDLE", 0):
+            self.assertIsNone(rover.expression())
+
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "needs Pillow")
+    def test_drawing(self):
+        pictures = [draw(), draw("happy"), draw("surprised"), draw(lid=0.1), draw(gaze=(1, 1)), draw(gaze=(-1, -1))]
+        self.assertEqual(len({picture.tobytes() for picture in pictures}), len(pictures))
+        for picture in pictures:
+            self.assertEqual((picture.size, picture.mode), ((128, 64), "1"))
+            box = picture.getbbox()
+            self.assertTrue(box[0] > 0 and box[1] > 0 and box[2] < 128 and box[3] < 64, box)
+
+
+class PowerOffTest(unittest.TestCase):
+    def test_asks_whether_it_is_allowed_first(self):
+        for code in (0, 1):
+            with mock.patch("rover.robot.subprocess.run") as run, mock.patch("rover.robot.threading.Timer") as timer:
+                run.return_value.returncode = code
+                if code:
+                    self.assertRaises(BusyError, power_off)
+                else:
+                    power_off()
+                self.assertEqual(run.call_args[0][0], ["sudo", "-n", "-l", "systemctl", "poweroff"])
+                self.assertEqual(timer.called, not code)
+
+
 class WebTest(unittest.TestCase):
     def setUp(self):
         self.rover = simulator.connect()
@@ -310,7 +420,7 @@ class WebTest(unittest.TestCase):
             self.cookie = cookie
             for path in ("/state", "/frame?after=0", "/faces", "/faces/photo?id=x", "/nothing"):
                 self.assertEqual(self.call("GET", path)[0], 401, path)
-            for path in ("/drive", "/look", "/say", "/guide", "/auto-stop", "/reset-map", "/faces",
+            for path in ("/drive", "/look", "/say", "/guide", "/auto-stop", "/reset-map", "/turn-off", "/faces",
                          "/faces/remove", "/faces/test", "/faces/watch", "/pin/"):
                 self.assertEqual(self.call("POST", path, "{}")[0], 401, path)
             self.assertEqual(self.call("GET", "/")[0], 200)  # The page itself, to type the PIN on.
@@ -382,6 +492,18 @@ class WebTest(unittest.TestCase):
             self.assertIs(json.loads(self.call("GET", "/state")[1])["auto_stop"], on)
         self.assertEqual(self.call("POST", "/auto-stop", '{"on": "no"}')[0], 400)
         self.assertTrue(self.rover.auto_stop)
+
+    def test_turning_off(self):
+        calls = []
+        self.rover.power_off = lambda: calls.append(self.rover._wanted_drive)
+        self.assertEqual(self.drive(), 200)
+        self.assertEqual(self.call("GET", "/turn-off")[0], 404)  # A link can't do it.
+        self.assertEqual(self.call("POST", "/turn-off", "{}", {"Origin": "http://elsewhere.example"})[0], 403)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.call("POST", "/turn-off", "{}")[0], 200)
+        self.assertEqual(calls, [STOPPED])  # The wheels stop first.
+        self.rover.power_off = None
+        self.assertEqual(self.call("POST", "/turn-off", "{}")[0], 503)
 
     def test_refuses_bad_requests(self):
         for bad in ({"x": float("nan")}, {"y": "fast"}, {"speed": None}, {"seq": True}):

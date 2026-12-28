@@ -53,6 +53,48 @@ class RoverTest(unittest.TestCase):
         time.sleep(0.25)
         self.assertEqual(self.speeds(), (0, 0))
 
+    def test_late_go_from_a_timed_out_press_is_ignored(self):
+        self.assertTrue(self.rover.drive(0, 1, 0.2, "ipad", 1, press=1))
+        self.assertFalse(self.rover.timed_out("ipad", 1))
+        time.sleep(DRIVE_TIMEOUT + 0.3)
+        self.assertEqual(self.speeds(), (0, 0))
+        for seq in (2, 3):  # Sent while the finger was still down, but held up on the way.
+            self.assertFalse(self.rover.drive(0, 1, 0.2, "ipad", seq, press=1))
+            self.assertTrue(self.rover.timed_out("ipad", 1))
+            time.sleep(0.15)
+            self.assertEqual(self.speeds(), (0, 0))
+
+        self.assertTrue(self.rover.drive(0, 0, 0.2, "ipad", 4, press=1))  # A stop doesn't revive it.
+        self.assertFalse(self.rover.drive(0, 1, 0.2, "ipad", 5, press=1))
+        self.assertTrue(self.rover.drive(0, 1, 0.2, "ipad", 6, press=2))  # A new press drives again,
+        self.assertFalse(self.rover.timed_out("ipad", 2))
+        time.sleep(0.2)
+        self.assertGreater(min(self.speeds()), 0)
+        self.assertFalse(self.rover.drive(0, -1, 0.2, "ipad", 7, press=1))  # and the old one stays over.
+        time.sleep(0.2)
+        self.assertGreater(min(self.speeds()), 0)
+
+    def test_resting_in_the_middle_keeps_a_press_going(self):
+        for seq in range(8):  # Longer than DRIVE_TIMEOUT.
+            self.assertTrue(self.rover.drive(0, 0, 0.2, "ipad", seq, press=1))
+            time.sleep(0.1)
+        self.assertTrue(self.rover.drive(0, 1, 0.2, "ipad", 8, press=1))
+        time.sleep(0.2)
+        self.assertGreater(min(self.speeds()), 0)
+
+    def test_a_stop_is_always_obeyed(self):
+        for name, client, seq, press in (
+                ("newest", "ipad", 20, 5), ("arrived late", "ipad", 3, 5), ("from an old press", "ipad", 4, 1),
+                ("from another page", "phone", 1, 1), ("without numbers", "", None, None)):
+            with self.subTest(name):
+                self.rover._pages.clear()
+                self.assertTrue(self.rover.drive(0, 1, 0.2, "ipad", 10, press=5))
+                time.sleep(0.15)
+                self.assertNotEqual(self.speeds(), (0, 0))
+                self.assertTrue(self.rover.drive(0, 0, 0.2, client, seq, press=press))
+                time.sleep(0.25)  # Well before it would time out.
+                self.assertEqual(self.speeds(), (0, 0))
+
     def test_failed_stop_is_retried(self):
         self.rover.drive(0, 1, 0.2)
         time.sleep(0.2)
@@ -405,7 +447,7 @@ class WebTest(unittest.TestCase):
         return reply.status, reply.read()
 
     def drive(self, headers=None, **changes):
-        data = dict({"x": 0, "y": 1, "speed": 0.2, "client": "t", "seq": 1}, **changes)
+        data = dict({"x": 0, "y": 1, "speed": 0.2, "client": "t", "seq": 1, "press": 1}, **changes)
         return self.call("POST", "/drive", json.dumps(data), headers)[0]
 
     def test_pages(self):
@@ -473,6 +515,18 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.drive(), 200)
         self.assertNotEqual(self.rover._wanted_drive, STOPPED)
 
+    def test_page_is_told_when_a_press_has_timed_out(self):
+        def answer(**changes):
+            data = dict({"x": 0, "y": 1, "speed": 0.2, "client": "t"}, **changes)
+            return json.loads(self.call("POST", "/drive", json.dumps(data))[1])
+
+        self.assertEqual(answer(seq=1, press=1), {"ok": True, "timed_out": False})
+        time.sleep(DRIVE_TIMEOUT + 0.2)
+        self.assertEqual(answer(seq=2, press=1), {"ok": True, "timed_out": True})
+        self.assertEqual(self.rover._wanted_drive, STOPPED)
+        self.assertEqual(answer(seq=3, press=2), {"ok": True, "timed_out": False})
+        self.assertNotEqual(self.rover._wanted_drive, STOPPED)
+
     def test_distance_and_lines(self):
         time.sleep(0.2)
         state = json.loads(self.call("GET", "/state")[1])
@@ -506,7 +560,8 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.call("POST", "/turn-off", "{}")[0], 503)
 
     def test_refuses_bad_requests(self):
-        for bad in ({"x": float("nan")}, {"y": "fast"}, {"speed": None}, {"seq": True}):
+        for bad in ({"x": float("nan")}, {"y": "fast"}, {"speed": None}, {"seq": True},
+                    {"press": True}, {"press": "1"}, {"press": None}, {"press": float("inf")}):
             self.assertEqual(self.drive(**bad), 400, bad)
         self.assertEqual(self.call("POST", "/drive", "not json")[0], 400)
         self.assertEqual(self.call("POST", "/say", '{"text": "  "}')[0], 400)

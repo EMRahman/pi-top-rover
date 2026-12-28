@@ -16,6 +16,14 @@ first run.
    python3 -m unittest
    python3 -m rover --dry-run
    ```
+   Some tests use the page in a hidden Chrome, with real keys and touches, and check
+   what the practice robot was told to do. They need Node and Chrome (or Chromium), and
+   are skipped where those are missing, as on the Pi. So run them on your computer
+   whenever you change the page. To run only those:
+   ```
+   python3 -m unittest -v tests.test_browser
+   ```
+   If Chrome isn't found, put the path of its program in `CHROME`.
 3. Copy it to the rover and try it there.
 4. Only then merge to `main` and push. Other people run what is on `main`, and it
    moves a real robot, so don't push code that hasn't been on one.
@@ -53,6 +61,9 @@ auto-stop on the floor, away from stairs.
   repository is public. Don't print or copy its contents elsewhere either.
 - **The motors must always stop** when the finger lifts, the connection drops, a part
   fails or the program ends. The tests cover this; don't loosen them.
+- **A stop is always obeyed, and a press that has timed out stays over.** Each press has
+  its own number, sent with `/drive`. On the page, handle a key being let go before
+  checking anything else, and call `letGo()` when something else takes over the keyboard.
 - Every request except the page itself and `/pin` needs the PIN, and every request
   must pass the address check in `server.py`. New ones get both from `refused()`.
 - Only `robot.py` and `face.py` touch hardware, and they import `pitop` inside functions,

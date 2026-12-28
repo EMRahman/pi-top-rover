@@ -360,7 +360,7 @@ $("lock").addEventListener("submit", async event => {
 const notices = {};
 function notice(name, text) {
   notices[name] = text;
-  $("notice").textContent = notices.offline || notices.drive || notices.camera || notices.blocked || notices.face || notices.say || notices.faces || notices.pan_tilt || notices.distance || notices.battery || notices.simulated || "";
+  $("notice").textContent = notices.offline || notices.press || notices.drive || notices.camera || notices.blocked || notices.face || notices.say || notices.faces || notices.pan_tilt || notices.distance || notices.battery || notices.simulated || "";
 }
 const timers = {};
 function flash(text, name = "say") {
@@ -400,7 +400,8 @@ $("turnOff").addEventListener("click", async () => {
   $("power").hidden = true;
 });
 
-/* ---- A pad: press an arrow, or slide a finger in any direction ---- */
+/* ---- A pad: press an arrow, or slide a finger in any direction.
+   drop() forgets the finger, which must then lift and press again. ---- */
 function pad(element, { start, move, end, centre }) {
   const knob = element.querySelector("i");
   let finger = null;
@@ -441,36 +442,57 @@ function pad(element, { start, move, end, centre }) {
       end(type !== "pointerup");
     });
   }
-  return show;
+  return { show, drop() { finger = null; show({ x: 0, y: 0 }); } };
 }
 
 /* ---- Driving ----
    While a finger is down the command is repeated. The robot stops by itself
-   if the repeats stop arriving, so losing Wi-Fi cannot leave it running. */
+   if the repeats stop arriving, so losing Wi-Fi cannot leave it running.
+   Each press has a number. If the repeats stop for too long, the robot ignores
+   the rest of that press, so commands that arrive late can't set it off again. */
 const NUDGE = 300; // A quick tap still moves the robot for this long (ms).
-let going = null, sequence = 0, pressedAt = 0, nudge, lastSent = 0;
+let going = null, sequence = 0, press = 0, pressedAt = 0, nudge = 0, lastSent = -1e9;
 const speed = () => +document.querySelector("[name=speed]:checked").value;
 
-function sendDrive() {
+/* Says whether it reached the robot. */
+async function sendDrive(ms = 1000) {
   lastSent = performance.now();
-  const to = going || { x: 0, y: 0 };
-  return post("/drive", { ...to, speed: speed(), client, seq: sequence++ }, 1000).catch(() => {});
+  const mine = press, to = going || { x: 0, y: 0 };
+  try {
+    const reply = await post("/drive", { ...to, speed: speed(), client, seq: sequence++, press }, ms);
+    if (!reply.ok) return false;
+    if ((await reply.json()).timed_out && going && press === mine) {
+      letGo();
+      flash("The robot lost touch for a moment, so it stopped. Let go, then press again.", "press");
+    }
+    return true;
+  } catch { return false; }
+}
+/* Try a few times, unless a new press begins. */
+async function sendStop() {
+  const mine = press;
+  for (let tries = 0; tries < 5 && press === mine; tries++) {
+    if (await sendDrive(300)) return;
+    await sleep(100);
+  }
 }
 function drive(to) {
-  clearTimeout(nudge);
   if (!going) pressedAt = performance.now();
+  if (!going || nudge) { press++; notice("press", ""); }
+  clearTimeout(nudge); nudge = 0;
+  const stopping = going && (going.x || going.y) && !to.x && !to.y;
   going = to;
-  if (performance.now() - lastSent > 60) sendDrive();
+  if (stopping || performance.now() - lastSent > 60) sendDrive();
 }
 function halt(now) {
-  clearTimeout(nudge);
+  clearTimeout(nudge); nudge = 0;
   if (!going) return;
-  const stop = () => { going = null; sendDrive(); };
+  const stop = () => { nudge = 0; going = null; sendStop(); };
   const left = NUDGE - (performance.now() - pressedAt);
   if (now || left <= 0) stop(); else nudge = setTimeout(stop, left);
 }
 setInterval(() => { if (going) sendDrive(); }, 150);
-const showDrive = pad($("drive"), { start: drive, move: drive, end: halt });
+const drivePad = pad($("drive"), { start: drive, move: drive, end: halt });
 
 /* ---- Turning the camera ---- */
 const TURN = 55; // Degrees a second while held.
@@ -499,7 +521,7 @@ setInterval(() => {
   turnedAt = now;
   if (turning.x || turning.y) nudgeAim(turning.x * TURN * seconds, turning.y * TURN * seconds);
 }, 60);
-const showLook = pad($("look"), {
+const lookPad = pad($("look"), {
   start: startTurn, move: to => { turning = to; }, end: () => { turning = null; }, centre: () => setAim(0, 0),
 });
 
@@ -543,35 +565,68 @@ for (const type of ["pointerup", "pointercancel"]) picture.addEventListener(type
   if (swipe && event.pointerId === swipe.id) swipe = null;
 });
 
-/* ---- Keyboard, for a laptop ---- */
-const held = new Set();
-const axis = (plus, minus) => held.has(plus) - held.has(minus);
-function keys(event, down) {
-  if (locked || !$("panel").hidden || !$("photo").hidden || !$("power").hidden || event.target.id === "text" || event.target.type === "range" || event.metaKey || event.ctrlKey || event.altKey) return;
-  const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-  const driving = "wasd".includes(key), looking = key.startsWith("Arrow");
-  if (looking && event.target.name === "speed") return;
-  if (down && key === "c") return setAim(0, 0);
-  if (!driving && !looking) return;
-  event.preventDefault();
-  if (event.repeat) return;
-  down ? held.add(key) : held.delete(key);
-  if (driving) {
+/* ---- Keyboard, for a laptop ----
+   A held key is remembered by its place on the keyboard (event.code), because Ctrl,
+   Alt or Cmd can change its letter before it is let go. What it does is settled when
+   it goes down: by its letter or, on keyboards without these letters, by its place. */
+const held = new Map(); // Place on the keyboard: what the key does.
+const PLACES = { KeyW: "w", KeyA: "a", KeyS: "s", KeyD: "d", KeyC: "c" };
+const MODIFIERS = ["Control", "Alt", "AltGraph", "Meta"];
+const meaning = event => /^[a-z]$/i.test(event.key) ? event.key.toLowerCase() : PLACES[event.code] || event.key || "";
+const place = event => event.code || meaning(event);
+const isBox = at => at.type === "text" || at.type === "range"; // Somewhere to type, or a slider.
+const axis = (plus, minus) => { const all = [...held.values()]; return all.includes(plus) - all.includes(minus); };
+
+function keyChanged(key) { // It has just gone down or up.
+  if ("wasd".includes(key)) {
     const to = { x: axis("d", "a"), y: axis("w", "s") };
-    showDrive(to);
+    drivePad.show(to);
     to.x || to.y ? drive(to) : halt();
   } else {
     const to = { x: axis("ArrowRight", "ArrowLeft"), y: axis("ArrowUp", "ArrowDown") };
-    showLook(to);
+    lookPad.show(to);
     to.x || to.y ? startTurn(to) : turning = null;
   }
 }
-addEventListener("keydown", event => keys(event, true));
-addEventListener("keyup", event => keys(event, false));
 
+let spaceStopped = false; // This press of Space stopped the robot, so it must not press a button too.
+addEventListener("keydown", event => {
+  if (event.key === "Escape") return letGo();
+  if (event.key === " " && event.target.type !== "text") {
+    if (going || turning || held.size) { letGo(); spaceStopped = true; }
+    else if (!event.repeat) spaceStopped = false;
+    if (spaceStopped) event.preventDefault();
+    return;
+  }
+  if (MODIFIERS.includes(event.key) || event.metaKey || event.ctrlKey || event.altKey) {
+    if (held.size) letGo(); // A Mac doesn't say when a key is let go while Cmd is down.
+    return;
+  }
+  if (locked || !$("panel").hidden || !$("photo").hidden || !$("power").hidden || isBox(event.target)) return;
+  const key = meaning(event), looking = key.startsWith("Arrow");
+  if (looking && event.target.name === "speed") return;
+  if (key === "c") return setAim(0, 0);
+  if (!looking && !["w", "a", "s", "d"].includes(key)) return;
+  event.preventDefault();
+  if (event.repeat) return;
+  held.set(place(event), key);
+  keyChanged(key);
+});
+/* Letting go always counts, whatever else is happening on the page. */
+addEventListener("keyup", event => {
+  if (event.key === " " && spaceStopped) { spaceStopped = false; return event.preventDefault(); }
+  const key = held.get(place(event));
+  if (!key) return;
+  event.preventDefault();
+  held.delete(place(event));
+  keyChanged(key);
+});
+addEventListener("focusin", event => { if (held.size && isBox(event.target)) letGo(); });
+
+/* Stop everything now. Whatever is held down must be let go and pressed again. */
 function letGo() {
   held.clear(); turning = null;
-  showDrive({ x: 0, y: 0 }); showLook({ x: 0, y: 0 });
+  drivePad.drop(); lookPad.drop();
   halt(true);
 }
 addEventListener("blur", letGo);

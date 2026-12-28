@@ -153,10 +153,12 @@ class Handler(BaseHTTPRequestHandler):
                 headers = {"Set-Cookie": "{}={}; Max-Age={}; Path=/; HttpOnly; SameSite=Strict".format(
                     COOKIE, self.pin.cookie, REMEMBER)}
             elif self.path == "/drive":
+                client, press = str(data.get("client", ""))[:40], number(data, "press", 1e12)
                 self.rover.drive(
                     number(data, "x", 1), number(data, "y", 1),
-                    abs(number(data, "speed", 1)),
-                    str(data.get("client", ""))[:40], number(data, "seq", 1e12))
+                    abs(number(data, "speed", 1)), client, number(data, "seq", 1e12), press)
+                # The page then tells whoever is driving to let go and press again.
+                answer = {"ok": True, "timed_out": self.rover.timed_out(client, press)}
             elif self.path == "/look":
                 self.rover.look(number(data, "pan", 180), number(data, "tilt", 180))
             elif self.path == "/say":

@@ -148,7 +148,8 @@ a, button, input, label { touch-action: manipulation; } /* No double-tap zoom. *
   position: fixed; left: 12px; right: 12px; top: 40%; z-index: 1; margin: auto; width: fit-content; padding: 12px 20px;
   border-radius: 14px; background: #ffc62e; color: var(--ink); text-align: center; pointer-events: none;
 }
-#lock { z-index: 2; display: grid; place-content: center; gap: 14px; text-align: center; }
+#lock { z-index: 2; display: grid; place-content: center; align-content: safe center; gap: 14px; text-align: center; }
+#showPin { background: var(--raised); color: var(--paper); }
 #pin { width: 100%; height: 60px; font-size: 28px; letter-spacing: .2em; text-align: center; }
 #panel > * { max-width: 620px; margin: 0 auto 20px; }
 #panel header { display: flex; align-items: center; justify-content: space-between; }
@@ -429,7 +430,9 @@ try { if (localStorage.getItem("driving") === "left") document.documentElement.c
 
 <form id="lock" aria-label="PIN" hidden>
   <h2>Type the robot's PIN</h2>
-  <p>To see it, run this on the Pi, in the pi-top-rover folder:<br><b>python3 -m rover.pin</b></p>
+  <p>Beside the robot? It can show the PIN<br>on its own screen for a minute.</p>
+  <button class="pill" id="showPin" type="button">Show it on the robot</button>
+  <p>Or run this on the Pi, in the pi-top-rover folder:<br><b>python3 -m rover.pin</b></p>
   <p>You only need to do this once on each device.</p>
   <label class="hidden" for="pin">PIN</label>
   <input class="box" id="pin" inputmode="numeric" maxlength="12" autocomplete="off" enterkeyhint="go">
@@ -468,10 +471,12 @@ function lock() {
   $("lock").hidden = false;
   $("pin").focus();
 }
+let shows = 0; // Goes up when what the PIN page says is about something newer.
 $("lock").addEventListener("submit", async event => {
   event.preventDefault();
   const pin = $("pin").value.trim();
   if (!pin) return $("pin").focus();
+  shows++;
   let problem = "";
   try {
     const reply = await post("/pin", { pin });
@@ -484,6 +489,24 @@ $("lock").addEventListener("submit", async event => {
   $("lock").hidden = true;
   pictureAt = performance.now();
   locked = false;
+});
+$("showPin").addEventListener("click", async () => {
+  const mine = ++shows;
+  const say = text => { if (mine === shows) $("pinStatus").textContent = text; };
+  const ask = async show => { // What is wrong with the screen, "" for nothing, or null for no answer.
+    try {
+      const reply = await post("/pin", { show });
+      return reply.ok ? "" : (await reply.json()).error;
+    } catch { return null; }
+  };
+  const look = "Look at the robot's screen. The PIN stays there for a minute.";
+  say("Asking the robot…");
+  const problem = await ask(true);
+  if (problem === null) return say("That didn't reach the robot. Try again.");
+  say(problem || look);
+  await sleep(6000); // A screen takes a few seconds to start, or to fail.
+  const later = await ask(false);
+  if (later !== null) say(later || look);
 });
 
 /* ---- Notices: the most important one wins ---- */

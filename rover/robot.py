@@ -73,6 +73,7 @@ STOP_TIMEOUT = 1.0  # How long to wait for the motors before refusing to turn of
 # page, greeting or following has used them for this many seconds.
 CAMERA_IDLE = 30.0
 READ_TIME = 4.0  # Seconds to show typed words on the little screen, at least.
+PIN_SHOWN = 60.0  # Seconds the little screen shows the PIN, when the PIN page asks for it.
 SPEAK_TIMEOUT = 60.0  # The longest that saying something may take.
 HUSH_TIMEOUT = 1.0  # How long to wait, when going to sleep, for the voice to go quiet.
 
@@ -207,6 +208,7 @@ class Rover:
         self.auto_stop = True
         self._used_at = None  # When a page last asked how things are.
         self._saying = None  # The newest words, whether a greeting, and when.
+        self._pin_shown = ("", 0.0)  # The PIN, and until when the little screen shows it.
         self._blocked = False  # Auto-stop is holding the robot back right now.
         self._applied_drive = None  # None: unknown, so send a stop first.
 
@@ -371,6 +373,21 @@ class Rover:
         except AsleepError:
             pass  # It was put to sleep just as it recognised someone.
 
+    def show_pin(self, pin):
+        """Put the PIN on the little screen for a minute, where only someone beside the robot can read it.
+
+        Not with say(), which would speak it, and state() would repeat it. This works while
+        asleep, and wakes nothing.
+        """
+        self._pin_shown = (pin, time.monotonic() + PIN_SHOWN)
+        log.info("Asked to show the PIN on the robot's screen")
+
+    def check_screen(self):
+        """Say so, in plain words, if the little screen can't show anything."""
+        if self.screen is None or self.screen.problem:
+            raise BusyError("The robot's screen isn't working. To see the PIN, run this on the Pi, "
+                            "in the pi-top-rover folder: python3 -m rover.pin")
+
     def used(self):
         """A page is open and showing."""
         self._used_at = time.monotonic()
@@ -423,7 +440,7 @@ class Rover:
                 if self._turning_off or self._closing:
                     raise BusyError("The robot is turning off")
                 # Eyes that are off already, because no page is open, stay off.
-                self._eyes_until = time.monotonic() + EYES_ASLEEP if self.expression() else 0.0
+                self._eyes_until = time.monotonic() + EYES_ASLEEP if self._eyes() else 0.0
                 self._waking_until = 0.0
                 self._asleep = True
                 self._sleeps += 1
@@ -479,6 +496,14 @@ class Rover:
 
     def expression(self):
         """What the little screen should show now. None: leave it to pi-top's menu."""
+        pin, until = self._pin_shown
+        if time.monotonic() < until and not self._closing:
+            # Before anything else, so that it can be read while asleep too.
+            return {"mood": "normal", "text": "PIN: " + pin, "gaze": [0, 0]}
+        return self._eyes()
+
+    def _eyes(self):
+        """expression(), when there is no PIN to show."""
         now = time.monotonic()
         pan, tilt = self._wanted_look
         # The screen is read from behind the robot, so its left is the robot's left.

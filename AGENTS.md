@@ -41,9 +41,9 @@ ssh pi@pi-top.local 'systemctl --user daemon-reload && systemctl --user restart 
 ssh pi@pi-top.local 'journalctl _SYSTEMD_USER_UNIT=rover.service -n 30'
 ```
 
-The log doesn't show the PIN. To see it, the user runs `python3 -m rover.pin` in
-`~/pi-top-rover` on the Pi. Agents: don't run that for them. Logs from older versions may
-still show the PIN, so don't repeat it.
+The log doesn't show the PIN. To see it, the user presses **Show it on the robot** on the
+PIN page, or runs `python3 -m rover.pin` in `~/pi-top-rover` on the Pi. Agents: don't run that
+for them. Logs from older versions may still show the PIN, so don't repeat it.
 
 To run it by hand instead, `systemctl --user stop rover` first, then
 `cd pi-top-rover && python3 -m rover`. Start the service again afterwards.
@@ -56,7 +56,8 @@ To run it by hand instead, `systemctl --user stop rover` first, then
   because it can't have port 8080. Keep it that way.
 
 Before testing on the rover, lift the wheels off the floor. Check the PIN, video,
-driving, that it stops when you let go, the camera mount, the faces, sleeping and waking.
+driving, that it stops when you let go, the camera mount, the faces, sleeping and waking,
+and **Show it on the robot**.
 Test auto-stop on the floor, away from stairs.
 
 ## Rules to keep
@@ -75,6 +76,8 @@ Test auto-stop on the floor, away from stairs.
   or make a sound. `/state` and `/frame` never count as somebody using the robot.
 - Every request except the page itself and `/pin` needs the PIN, and every request
   must pass the address check in `server.py`. New ones get both from `refused()`.
+- **Show it on the robot** works without the PIN, so the PIN goes only to the little screen.
+  Never put it in the answer or `/state`, and never speak it.
 - Only `robot.py` and `face.py` touch hardware, and they import `pitop` inside functions,
   so that everything else runs on any computer.
 - The eyes run as a separate program (`python3 -m rover.face`), because pi-top's menu only

@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -393,6 +394,29 @@ class BrowserTest(unittest.TestCase):
         time.sleep(0.4)
         self.assertFalse(self.is_going())
         self.assertEqual(self.wheels(), (0, 0))
+
+    def test_show_it_on_the_robot(self):
+        def says():
+            return self.page("document.getElementById('pinStatus').textContent")
+
+        self.addCleanup(self.browser, "size")
+        self.rover.screen = types.SimpleNamespace(problem=None)
+        self.pin.cookie = "changed"
+        self.wait_for(lambda: self.page("!document.getElementById('lock').hidden"))
+        self.browser("click", "#showPin")
+        self.wait_for(lambda: says().startswith("Look at the robot's screen."))
+        self.assertEqual(self.rover.expression()["text"], "PIN: " + self.pin.pin)
+        self.assertNotIn(self.pin.pin, self.page("document.documentElement.outerHTML"))
+        self.rover.screen.problem = "it broke"  # A screen can take a few seconds to fail.
+        self.wait_for(lambda: says().startswith("The robot's screen isn't working."), 10)
+        self.assertIn("python3 -m rover.pin", says())
+        for size in ((320, 568), (568, 320)):  # All of the PIN page can be reached.
+            with self.subTest(size=size):
+                self.browser("size", *size)
+                self.wait_for(lambda: self.page("[innerWidth, innerHeight]") == list(size))
+                top = self.page("(() => { const lock = document.getElementById('lock'); lock.scrollTop = 0;"
+                                " return lock.querySelector('h2').getBoundingClientRect().top; })()")
+                self.assertGreaterEqual(top, 0)
 
     def test_no_order_of_events_leaves_it_moving(self):
         places = ["#text", "#height", "#showLines", "[name=speed][value='0.35']"]

@@ -16,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import xml.etree.ElementTree as ET
 import zlib
@@ -717,6 +718,40 @@ class FaceTest(unittest.TestCase):
             self.wait_for(lambda: out.read_text().endswith("end"))
             self.assertIsNone(face.problem)
 
+    def test_screen_is_given_the_pin_then_left_to_the_menu(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch("rover.robot.PIN_SHOWN", 0.6):
+            out = Path(folder) / "out"
+            copy = "import sys; f = open(sys.argv[1], 'a')\nfor line in sys.stdin: f.write(line); f.flush()\nf.write('end')"
+            rover, watching = Rover(), [True]
+            Face(lambda: rover.expression() if watching else None, (sys.executable, "-c", copy, str(out)))
+            rover.show_pin("90817263")
+            self.wait_for(lambda: out.exists() and out.read_text().endswith("end"))
+            watching.clear()  # Another test's pretend clock must not set it off again.
+            sent, end = out.read_text().split("\n")
+            self.assertEqual((json.loads(sent)["text"], end), ("PIN: 90817263", "end"))
+
+    def test_the_screen_has_the_pin_for_a_minute_and_no_longer(self):
+        now = [1000.0]
+        clock = types.SimpleNamespace(monotonic=lambda: now[0], time=time.time, sleep=time.sleep)
+        with mock.patch("rover.robot.time", clock):
+            rover = Rover()
+            rover.used()
+            eyes = rover.expression()
+            rover.show_pin("90817263")
+            rover.say("Beep")  # Typed words and greetings wait their turn.
+            for seconds in (0, 30, 59.9):
+                now[0] = 1000 + seconds
+                self.assertEqual(rover.expression()["text"], "PIN: 90817263", seconds)
+            now[0] = 1060
+            self.assertIsNone(rover.expression())  # No page is open, so pi-top's menu comes back,
+            rover.used()
+            self.assertEqual(rover.expression(), eyes)  # and with one open, the eyes.
+            rover.show_pin("90817263")  # Asking again starts a new minute.
+            now[0] = 1119.9
+            self.assertEqual(rover.expression()["text"], "PIN: 90817263")
+            rover._closing = True
+            self.assertIsNone(rover.expression())
+
     def test_broken_screen_is_reported_and_tried_again(self):
         with mock.patch("rover.face.RETRY", 0.1), mock.patch("rover.face.STARTED", 0.2), \
                 self.assertLogs("face", "ERROR"):
@@ -916,6 +951,70 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.call("GET", "/state")[0], 200)  # but known devices carry on.
         self.pin._wrong = [when - 61 for when in self.pin._wrong]
         self.assertEqual(self.call("POST", "/pin", right)[0], 200)
+
+    def show(self, show=True, headers=None):
+        """Press "Show it on the robot" on a device that hasn't typed the PIN."""
+        self.connection.request("POST", "/pin", json.dumps({"show": show}), headers or {})
+        reply = self.connection.getresponse()
+        self.assertIsNone(reply.getheader("Set-Cookie"))  # It never lets the device in.
+        body = reply.read()
+        self.assertNotIn(self.pin.pin.encode(), body)
+        return reply.status, json.loads(body)
+
+    def on_screen(self):
+        return (self.rover.expression() or {}).get("text")
+
+    def use_made_up_pin(self):
+        """One long enough that it can't turn up in an answer or the log by chance."""
+        self.pin.pin = "908172635445"
+        self.rover.screen = types.SimpleNamespace(problem=None)
+
+    def test_show_the_pin_on_the_robot(self):
+        self.use_made_up_pin()
+        with mock.patch.object(self.rover.voice, "put") as spoken, self.assertLogs(level="DEBUG") as logged:
+            self.assertEqual(self.show(), (200, {"ok": True}))
+            self.assertEqual(self.on_screen(), "PIN: " + self.pin.pin)
+            state = self.call("GET", "/state")[1]
+        self.assertNotIn(self.pin.pin.encode(), state)
+        self.assertNotIn(self.pin.pin, "\n".join(logged.output))
+        spoken.assert_not_called()
+
+    def test_asking_after_the_screen_shows_nothing(self):
+        self.use_made_up_pin()
+        self.assertEqual(self.show(False), (200, {"ok": True}))
+        self.assertIsNone(self.on_screen())
+        for wrong in (1, "yes", None):
+            self.assertEqual(self.show(wrong)[0], 400, wrong)
+        self.assertIsNone(self.on_screen())
+
+    def test_says_so_if_the_screen_is_not_working(self):
+        self.use_made_up_pin()
+        for screen in (None, types.SimpleNamespace(problem="The program that draws the eyes stopped")):
+            self.rover.screen = screen
+            for show in (True, False):
+                status, answer = self.show(show)
+                self.assertEqual(status, 503)
+                self.assertIn("screen isn't working", answer["error"])
+                self.assertIn("python3 -m rover.pin", answer["error"])
+        # The eyes are tried again every few seconds, so it still shows if the screen comes back.
+        self.assertEqual(self.on_screen(), "PIN: " + self.pin.pin)
+
+    def test_showing_the_pin_keeps_the_limit_on_wrong_ones(self):
+        self.use_made_up_pin()
+        known, self.cookie = self.cookie, ""
+        for _ in range(WRONG_TRIES - 1):
+            self.assertEqual(self.call("POST", "/pin", '{"pin": "x"}')[0], 403)
+        for _ in range(WRONG_TRIES):  # Showing it isn't a wrong try,
+            self.assertEqual(self.show()[0], 200)
+        self.assertEqual(self.call("POST", "/pin", '{"pin": "x"}')[0], 403)
+        self.assertEqual(self.show()[0], 200)  # and doesn't start the count again.
+        self.assertEqual(self.call("POST", "/pin", json.dumps({"pin": self.pin.pin}))[0], 429)
+
+    def test_a_website_cannot_show_the_pin(self):
+        self.use_made_up_pin()
+        for headers in ({"Host": "evil.example:8080"}, {"Origin": "http://evil.example"}):
+            self.assertEqual(self.show(headers=headers)[0], 403)
+        self.assertIsNone(self.on_screen())
 
     def test_refuses_a_website_pointing_its_name_at_the_robot(self):
         fake = {"Host": "evil.example:8080", "Origin": "http://evil.example:8080"}

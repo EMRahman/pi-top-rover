@@ -4,7 +4,8 @@ The first start makes up a PIN and saves it in data/pin.json. Each device types
 it once and is then remembered by a cookie. To choose another PIN, change it in
 that file and restart: every device then has to type the new one.
 
-To see the PIN, on the Pi, in the robot's folder:
+To see the PIN, press "Show it on the robot" on the page and read the robot's
+screen, or on the Pi, in the robot's folder:
     python3 -m rover.pin
 """
 

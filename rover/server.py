@@ -113,6 +113,8 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, PAGE.read_bytes(), "text/html; charset=utf-8")
         elif url.path == "/state":
             self.rover.used()
+            if whole("touched"):  # Someone has touched the page since it last asked.
+                self.rover.touched()
             self.reply_json(200, self.rover.state(whole("trail_id"), whole("from"), whole("objects")))
         elif url.path == "/frame":
             camera = self.rover.camera
@@ -148,6 +150,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if self.refused(self.path):
             return
+        if self.path != "/pin":  # Anyone can send that one.
+            self.rover.touched()
 
         answer, headers = {"ok": True}, None
         try:
@@ -161,9 +165,10 @@ class Handler(BaseHTTPRequestHandler):
                     COOKIE, self.pin.cookie, REMEMBER)}
             elif self.path == "/drive":
                 client, press = str(data.get("client", ""))[:40], number(data, "press", 1e12)
-                self.rover.drive(
-                    number(data, "x", 1), number(data, "y", 1),
-                    abs(number(data, "speed", 1)), client, number(data, "seq", 1e12), press)
+                if not self.rover.drive(
+                        number(data, "x", 1), number(data, "y", 1),
+                        abs(number(data, "speed", 1)), client, number(data, "seq", 1e12), press):
+                    self.rover.check_awake()
                 # The page then tells whoever is driving to let go and press again.
                 answer = {"ok": True, "timed_out": self.rover.timed_out(client, press)}
             elif self.path == "/look":
@@ -182,6 +187,11 @@ class Handler(BaseHTTPRequestHandler):
                 self.rover.auto_stop = data["on"]
             elif self.path == "/turn-off":
                 self.rover.turn_off()
+            elif self.path == "/sleep":
+                self.rover.sleep()
+            elif self.path == "/wake":
+                # The page says which sleep to end, so an old request can't end a newer one.
+                self.rover.wake(number(data, "sleep", 1e12))
             elif self.path == "/reset-map":
                 self.rover.reset_map()
             elif self.path.startswith("/faces"):
@@ -216,6 +226,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/faces/remove":
             greeter.remove(words(data, "id", 40))
             return {"ok": True}
+        if self.path in ("/faces/test", "/faces/watch", "/faces/follow"):
+            self.rover.check_awake()  # These use the camera.
         if self.path == "/faces/test":
             return greeter.test()
         if self.path == "/faces/watch":

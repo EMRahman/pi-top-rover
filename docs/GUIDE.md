@@ -33,12 +33,14 @@ Share > Add to Home Screen makes it full screen. Ctrl+C on the Pi stops it.
 | Keep someone in view | **Follow face** turns the camera to follow someone it knows | |
 | Add or remove people | **Faces** | |
 | Talk | Type at the top. It is spoken and shown on the robot's screen | |
+| Put the robot to sleep | **Sleep** at the top (a moon on a phone). **Wake up** wakes it | |
 | Turn the robot off | Tap the battery, then **Turn off**. The power button on the pi-top starts it again | |
 | Take a photo | The camera button on the picture. Then press and hold the photo, or press **Save** | |
 
 The robot has eyes on its little screen while someone is using it. They blink, look
 where the camera looks, smile when it greets someone and open wide when **Auto-stop**
-holds it back. Afterwards pi-top's own menu comes back.
+holds it back. Afterwards pi-top's own menu comes back. They also fall asleep and wake
+up with the robot.
 
 The robot's battery level is at the top left. It turns yellow at 20% and red at 10%. To
 save it, the
@@ -60,6 +62,29 @@ The map also shows what the distance sensor sees. The coloured block is what is 
 now: green, yellow, then red. Orange squares are things it saw earlier, within 1.5 m.
 They are rubbed out if it later sees straight through that spot. They are estimates: the
 sensor can't tell how wide something is, and they drift with the map.
+
+### Sleep
+
+Press **Sleep** when you stop playing for a while. The wheels stop, then the camera and the
+eyes go off, and the robot stops listening to its distance sensor. The page goes dark and
+shows a big **Wake up** button.
+
+- **It also falls asleep by itself** when nobody has used it for 2 minutes, whether or not
+  a page is open. The page warns you 10 seconds before: touch it to stay awake. Driving,
+  typing, or holding a finger or key down all count as using it. To change the time, edit
+  `SLEEP_AFTER` at the top of `rover/robot.py`. It is in seconds.
+- **Auto greet** and **Follow face** keep it awake, because they are meant to work with
+  nobody touching the page. You can still press **Sleep**. They stop looking while it
+  sleeps, and carry on when it wakes.
+- **Only Wake up wakes it.** Opening the page doesn't. While it is asleep it won't drive,
+  turn the camera, talk or look for faces.
+- Waking takes a second or so. The wheels wait until the distance sensor has started
+  again. If the sensor doesn't start, the wheels work after 3 seconds and the page tells you.
+  **Auto-stop** shows **can't see** until the sensor has picked something up again.
+- The map, your settings and the way the camera points stay as they were.
+- **Sleeping only saves some power.** The Pi itself stays on, so that you can wake the robot
+  from the page, and it uses the most. Only **Turn off** saves that. You can also turn the
+  robot off, or see its battery, while it is asleep.
 
 ## Start when the Pi starts
 
@@ -118,7 +143,7 @@ sees, so it cannot stop at stairs, and does nothing if the sensor is unplugged.
 Change the distance with `AUTO_STOP_AT` at the top of `rover/robot.py`.
 
 The **Auto-stop** button shows **can't see** in yellow until the sensor has picked up
-something since the program started, or if the sensor is missing or has a problem. Put
+something since the program started or the robot woke up, or if the sensor is missing or has a problem. Put
 a hand in front of the sensor to check it: once it sees something, the button turns
 green and says **on**. You can still switch **Auto-stop** off and on at any time.
 
@@ -183,6 +208,7 @@ To change the code and copy it to your own robot, see [AGENTS.md](../AGENTS.md).
 - **Camera turns the wrong way, or not at all:** check the ports at the top of `rover/robot.py` (S0 pan, S3 tilt).
 - **The camera should turn further, or less:** change `PAN_LIMIT` and `TILT_LIMIT` at the top of `rover/robot.py`. The motors allow up to 90, but make sure the mount and cable don't catch.
 - **You want a different PIN:** change `pin` in `data/pin.json` on the Pi (4 to 12 digits) and restart. Every device then has to type the new one.
+- **The page is dark and says the robot is asleep:** press **Wake up**. See [Sleep](#sleep).
 - **Something is not working:** the page names the part, and the Pi's terminal has the details.
 
 ## Security

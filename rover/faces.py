@@ -160,7 +160,9 @@ class Greeter:
         self._switching = threading.Lock()  # Held to change a switch, or to turn the camera.
         self._watching = threading.Event()
         self._following = threading.Event()
-        self._busy = threading.Event()  # Either of them is on.
+        self._busy = threading.Event()  # Either of them is on, and the robot is awake.
+        self._paused = False  # The robot is asleep.
+        self._resumed = False  # It has just woken up.
         self._greet_at = 0.0
         self._target = None  # Who is being followed.
         self._sure = False  # The last close look recognised them.
@@ -381,8 +383,14 @@ class Greeter:
                 self._mount.stop_following()
             self._wake_or_rest()
 
+    def pause(self, on):
+        """Take no pictures while the robot is asleep. The switches stay as they are."""
+        with self._switching:
+            self._paused, self._resumed = on, not on
+            self._wake_or_rest()
+
     def _wake_or_rest(self):
-        if self.watching or self.following:
+        if (self.watching or self.following) and not self._paused:
             self._busy.set()
         else:
             self._busy.clear()
@@ -396,6 +404,8 @@ class Greeter:
                 if not self.people() or self._check(started):
                     self.problem = None
             except Exception as error:
+                if self._paused:
+                    continue  # The camera went to sleep during the look.
                 if self.problem is None:
                     log.exception("Could not check for faces; retrying")
                 self.problem = str(error) or type(error).__name__
@@ -466,7 +476,9 @@ class Greeter:
     def _centre_if_gone(self):
         with self._switching:
             now = time.monotonic()
-            if self.following and now - self._seen_at > GONE_AFTER:
+            if self._resumed and not self._paused:  # Nobody could be seen during the sleep.
+                self._resumed, self._seen_at = False, now
+            if self.following and not self._paused and now - self._seen_at > GONE_AFTER:
                 self._target = None
                 if self._mount.stop_following():
                     self._rest_until = now + CENTRE_TIME

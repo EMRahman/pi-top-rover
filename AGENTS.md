@@ -56,8 +56,8 @@ To run it by hand instead, `systemctl --user stop rover` first, then
   because it can't have port 8080. Keep it that way.
 
 Before testing on the rover, lift the wheels off the floor. Check the PIN, video,
-driving, that it stops when you let go, the camera mount and the faces. Test
-auto-stop on the floor, away from stairs.
+driving, that it stops when you let go, the camera mount, the faces, sleeping and waking.
+Test auto-stop on the floor, away from stairs.
 
 ## Rules to keep
 
@@ -70,6 +70,9 @@ auto-stop on the floor, away from stairs.
 - **A stop is always obeyed, and a press that has timed out stays over.** Each press has
   its own number, sent with `/drive`. On the page, handle a key being let go before
   checking anything else, and call `letGo()` when something else takes over the keyboard.
+- **Asleep means asleep.** `Rover._asleep` is checked where things happen, not only in
+  `server.py`: nothing but `wake()` may turn the camera on, move the wheels or the mount,
+  or make a sound. `/state` and `/frame` never count as somebody using the robot.
 - Every request except the page itself and `/pin` needs the PIN, and every request
   must pass the address check in `server.py`. New ones get both from `refused()`.
 - Only `robot.py` and `face.py` touch hardware, and they import `pitop` inside functions,

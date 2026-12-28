@@ -128,6 +128,13 @@ class Camera:
         self._pan_tilt = pan_tilt
         self.rover = None
         self.person = Person()
+        self._resting = False
+
+    def rest(self):
+        self._resting = True
+
+    def resume(self):
+        self._resting = False
 
     def _see(self, there_x, there_y):
         """Where something in the room is: how far, pixels across, and pixels in a metre."""
@@ -145,6 +152,8 @@ class Camera:
 
     def faces(self):
         """The boxes round the faces in view, as FaceEngine.find() gives them."""
+        if self._resting:
+            return None
         place = self.person.place()
         seen = place and self._see(*place)
         if not seen:
@@ -166,6 +175,8 @@ class Camera:
                  across - 0.35 * size, across + 0.35 * size, y=head - 0.1 * size, r=0.12 * size)
 
     def frame(self, after, timeout=1.0):
+        if self._resting:
+            return None
         time.sleep(1 / 20)
         horizon = self._horizon()
         shapes = []
@@ -249,6 +260,7 @@ def connect():
     camera.rover = rover
     rover.practice_folder = folder
     rover.power_off = lambda: print("A real robot would turn off now.", flush=True)
-    rover.distance = Gauge("distance", lambda: pretend_distance(rover), 0.1)
+    # The real one takes about this long to start again.
+    rover.distance = Gauge("distance", lambda: pretend_distance(rover), 0.1, start=lambda: time.sleep(0.5))
     rover.greeter = Greeter(camera.faces, rover.greet, lambda: PretendFaces(camera.person), folder.name, mount=rover)
     return rover

@@ -72,6 +72,16 @@ STOP_TIMEOUT = 1.0  # How long to wait for the motors before refusing to turn of
 CAMERA_IDLE = 30.0
 READ_TIME = 4.0  # Seconds to show typed words on the little screen, at least.
 
+# The robot goes to sleep by itself when nobody has used it for this many seconds, even
+# if a page is open. Auto greet and Follow face keep it awake.
+SLEEP_AFTER = 120.0
+SLEEP_WARNING = 10.0  # The page says so this many seconds before.
+SENSOR_START = 3.0  # The longest to keep the wheels still on waking, for the distance sensor.
+EYES_ASLEEP = 10.0  # Seconds to show sleeping eyes before pi-top's menu comes back.
+# Seconds the eyes have to start in, to show themselves waking up. Shorter than
+# CAMERA_IDLE, so that they can't end and start again in that time and show it twice.
+EYES_WAKING = 20.0
+
 TICK = 0.05
 STOPPED = (0.0, 0.0)
 MAX_TRAIL = 4000
@@ -84,7 +94,9 @@ MAX_OBJECTS = 400
 SENSOR_AHEAD = 0.10  # metres from the wheels to the sensor
 CAMERA_STALE_AFTER = 3.0
 CAMERA_RETRY = 5.0
+SENSOR_RETRY = 5.0
 BATTERY_CHECK_EVERY = 10.0
+BATTERY_CHECK_ASLEEP = 60.0
 DISTANCE_CHECK_EVERY = 0.1
 
 # For drawing the robot's path on the video. The first three can be changed on
@@ -142,6 +154,15 @@ class Rover:
         self._must_stop = False  # Even a new press must wait for a successful stop.
         self._move_failed = False
 
+        self._asleep = False  # Nothing may move, speak or use the camera.
+        self._changing = threading.Lock()  # Held while going to sleep or waking up.
+        self._sleeps = int(time.time())  # Which sleep this is, so that an old "wake up" can't end it.
+        self._touched_at = time.monotonic()  # When somebody last used the robot.
+        self._sensor_by = None  # On waking, the wheels wait until then for the distance sensor.
+        self._sensor_late = False  # It didn't start in time.
+        self._eyes_until = 0.0  # Until when to show the eyes asleep,
+        self._waking_until = 0.0  # or waking up.
+
         self._wanted_drive = STOPPED
         self._drive_deadline = 0.0
         self._pages = {}  # What each open page last sent: see drive().
@@ -171,6 +192,7 @@ class Rover:
 
     def start(self):
         self._thread.start()
+        threading.Thread(target=self._doze, name="sleep", daemon=True).start()
 
     def close(self):
         """Have the motor thread stop the wheels before it exits."""
@@ -180,7 +202,7 @@ class Rover:
                 self._wanted_drive = STOPPED
                 self._must_stop = self._drive is not None
                 if self._thread.ident is None:
-                    self.start()
+                    self._thread.start()
         self._wake.set()
         self._thread.join()
 
@@ -200,8 +222,8 @@ class Rover:
                 self._pages.pop(next(iter(self._pages)))
             page = self._pages.setdefault(client, {"seq": -1, "press": -1, "until": 0.0})
             in_time = (seq is None or seq > page["seq"]) and not self._is_over(client, press)
-            if self._turning_off or self._must_stop or self._closing:
-                # End even a press that first arrived during the stop.
+            if self._turning_off or self._must_stop or self._closing or self._asleep or self._is_waking():
+                # End even a press that first arrived during the stop, or while asleep.
                 if press is not None:
                     page["press"] = max(page["press"], press)
                     page["until"] = 0.0
@@ -230,6 +252,7 @@ class Rover:
     def look(self, pan, tilt):
         """Point the camera, for a person: pan is degrees left, tilt is degrees up."""
         with self._lock:
+            self._refuse_asleep()
             self._wanted_look = (clamp(pan, PAN_LIMIT), clamp(tilt, TILT_LIMIT))
             self._following = False
             self._hands_off_until = time.monotonic() + HANDS_OFF
@@ -243,7 +266,7 @@ class Rover:
             return self._may_follow()
 
     def _may_follow(self):
-        return (self._pan_tilt is not None and "pan_tilt" not in self._problems
+        return (self._pan_tilt is not None and "pan_tilt" not in self._problems and not self._asleep
                 and time.monotonic() >= self._hands_off_until)
 
     def direction(self, across, down):
@@ -281,6 +304,8 @@ class Rover:
             if not self._following:
                 return False
             self._following = False
+            if self._asleep:
+                return False
             self._wanted_look = (0.0, 0.0)
         self._wake.set()
         return True
@@ -288,20 +313,129 @@ class Rover:
     # ------------------------------------------------------------------------
 
     def say(self, text, greeting=False):
-        if self.voice is not None:
-            self.voice.put(text)
-        self._saying = (text, greeting, time.monotonic())
+        with self._lock:
+            self._refuse_asleep()
+            if self.voice is not None:
+                self.voice.put(text)
+            self._saying = (text, greeting, time.monotonic())
 
     def greet(self, text):
-        self.say(text, greeting=True)
+        try:
+            self.say(text, greeting=True)
+        except AsleepError:
+            pass  # It was put to sleep just as it recognised someone.
 
     def used(self):
         """A page is open and showing."""
         self._used_at = time.monotonic()
 
+    # --- Sleeping -----------------------------------------------------------
+
+    def touched(self):
+        """Somebody is using the robot: touching the page, or sending a command."""
+        self._touched_at = time.monotonic()
+
+    def _refuse_asleep(self):
+        if self._asleep:
+            raise AsleepError("The robot is asleep. Press Wake up first.")
+
+    def check_awake(self):
+        """Refuse, in plain words, anything that can't be done while asleep."""
+        with self._lock:
+            self._refuse_asleep()
+
+    def _unused_for(self):
+        """Under the lock: for how many seconds has nobody used the robot?"""
+        if (self._wanted_drive != STOPPED or not self._wheels_stopped()
+                or self.greeter and (self.greeter.watching or self.greeter.following)):
+            self.touched()
+        return time.monotonic() - self._touched_at
+
+    def _is_waking(self):
+        """Under the lock: must the wheels still wait for the distance sensor to start again?"""
+        if self._sensor_by is not None:
+            late = time.monotonic() >= self._sensor_by
+            if late or self.distance is None or self.distance.answered:
+                self._sensor_by, self._sensor_late = None, late
+        return self._sensor_by is not None
+
+    def _doze(self):
+        """Go to sleep once nobody has used the robot for a while."""
+        while not self._closing:
+            time.sleep(0.2)
+            try:
+                self.sleep(by_itself=True)
+            except BusyError:
+                pass  # It is turning off.
+
+    def sleep(self, by_itself=False):
+        """Stop the wheels, then turn the camera, the distance sensor and the eyes off."""
+        with self._changing:
+            with self._lock:
+                if self._asleep or by_itself and self._unused_for() < SLEEP_AFTER:
+                    return
+                if self._turning_off or self._closing:
+                    raise BusyError("The robot is turning off")
+                # Eyes that are off already, because no page is open, stay off.
+                self._eyes_until = time.monotonic() + EYES_ASLEEP if self.expression() else 0.0
+                self._waking_until = 0.0
+                self._asleep = True
+                self._sleeps += 1
+                self._end_presses()
+            try:
+                self._wait_for_stop("The robot is staying awake.")
+            except BusyError:
+                with self._lock:
+                    self._asleep = False
+                raise
+            if self.greeter:
+                self.greeter.pause(True)
+            if self.camera:
+                self.camera.rest()
+            if self.distance:
+                self.distance.rest()
+            if self.battery:
+                self.battery.rest(BATTERY_CHECK_ASLEEP)
+            if self.voice:
+                self.voice.forget()
+        log.info("Asleep")
+
+    def wake(self, which):
+        """Wake up from sleep number `which`, as given by state()."""
+        with self._changing:
+            with self._lock:
+                if not self._asleep:
+                    return
+                if self._turning_off or self._closing:
+                    raise BusyError("The robot is turning off")
+                if which != self._sleeps:
+                    raise BusyError("The robot has gone back to sleep. Press Wake up again.")
+                now = time.monotonic()
+                # Every press from before now has been ended, so a finger that is still
+                # down must lift and press again.
+                self._sensor_by, self._sensor_late = now + SENSOR_START if self.distance else None, False
+                if self._applied_look is not None:
+                    self._wanted_look = self._applied_look  # Stay where the camera was left.
+                self._waking_until = now + EYES_WAKING
+                self._touched_at = now
+                self._asleep = False
+            for part in (self.distance, self.battery, self.camera):
+                if part:
+                    part.resume()
+            if self.greeter:
+                self.greeter.pause(False)
+        log.info("Awake")
+
+    # ------------------------------------------------------------------------
+
     def expression(self):
         """What the little screen should show now. None: leave it to pi-top's menu."""
         now = time.monotonic()
+        pan, tilt = self._wanted_look
+        # The screen is read from behind the robot, so its left is the robot's left.
+        gaze = [round(-pan / PAN_LIMIT, 2), round(tilt / TILT_LIMIT, 2)]
+        if self._asleep and not self._closing:
+            return {"mood": "asleep", "text": None, "gaze": gaze} if now < self._eyes_until else None
         in_use = self._used_at is not None and now - self._used_at < CAMERA_IDLE
         if self._closing or not (in_use or self.greeter and (self.greeter.watching or self.greeter.following)):
             return None
@@ -313,10 +447,9 @@ class Rover:
                     mood = "happy"
                 else:
                     words = text
-        pan, tilt = self._wanted_look
-        # The screen is read from behind the robot, so its left is the robot's left.
-        return {"mood": mood, "text": words,
-                "gaze": [round(-pan / PAN_LIMIT, 2), round(tilt / TILT_LIMIT, 2)]}
+        look = {"mood": mood, "text": words, "gaze": gaze}
+        # The eyes open slowly, once they have started. They do it only once.
+        return dict(look, waking=True) if now < self._waking_until else look
 
     def turn_off(self):
         """Stop driving, then turn the whole pi-top off."""
@@ -327,12 +460,8 @@ class Rover:
                 raise BusyError("The robot is already turning off")
             self._turning_off = True
             self._end_presses()
-        self._wake.set()
         try:
-            with self._stopped:
-                # wait_for releases the lock so the motor thread can finish the stop.
-                if not self._stopped.wait_for(self._wheels_stopped, STOP_TIMEOUT):
-                    raise BusyError("I can't tell if the wheels have stopped. The robot is staying on.")
+            self._wait_for_stop("The robot is staying on.")
             self.power_off()
         except Exception:
             self._power_off_failed()
@@ -341,6 +470,14 @@ class Rover:
     def _power_off_failed(self):
         with self._lock:
             self._turning_off = False
+
+    def _wait_for_stop(self, otherwise):
+        """After _end_presses(), wait for the motors to say that they have stopped."""
+        self._wake.set()
+        with self._stopped:
+            # wait_for releases the lock so the motor thread can finish the stop.
+            if not self._stopped.wait_for(self._wheels_stopped, STOP_TIMEOUT):
+                raise BusyError("I can't tell if the wheels have stopped. " + otherwise)
 
     def _wheels_stopped(self):
         return self._drive is None or (self._applied_drive == STOPPED and not self._must_stop)
@@ -391,6 +528,8 @@ class Rover:
     def state(self, trail_id=0, trail_from=0, objects_id=0):
         with self._lock:
             problems = dict(self._problems)
+            waking = self._is_waking()
+            unused = 0.0 if self._asleep or waking or self._turning_off else self._unused_for()
             start = trail_from if trail_id == self._trail_id else 0
             result = {
                 "pose": [round(value, 3) for value in self._pose],
@@ -412,6 +551,9 @@ class Rover:
                 "auto_stop": self.auto_stop,
                 "blocked": self._blocked,
                 "turning_off": self._turning_off,
+                "sleep": "asleep" if self._asleep else "waking" if waking else "awake",
+                "sleep_number": self._sleeps,
+                "sleepy": unused > SLEEP_AFTER - SLEEP_WARNING,  # It will go to sleep soon.
                 "guide": dict(self._guide, lens=self._lens, turn=self._turn_radius()),
                 "greeting": bool(self.greeter and self.greeter.watching),
                 "following": bool(self.greeter and self.greeter.following),
@@ -425,6 +567,8 @@ class Rover:
             problem = getattr(part, "problem", None)
             if problem:
                 problems[name] = problem
+        if self._sensor_late and self.distance and not self.distance.answered:
+            problems["distance"] = "it didn't start again"
         if self.greeter and self.greeter.problem:
             problems["faces"] = self.greeter.problem
         if self.greeter and self.greeter.following:
@@ -452,7 +596,9 @@ class Rover:
                     if self._wheels_stopped():
                         return
                     continue
-            self._step("pan_tilt", self._apply_look)
+                asleep = self._asleep
+            if not asleep:
+                self._step("pan_tilt", self._apply_look)
             self._step("map", self._track)
 
     def _step(self, name, action):
@@ -483,7 +629,7 @@ class Rover:
             if time.monotonic() > self._drive_deadline:
                 self._wanted_drive = STOPPED
             wanted = self._hold_back(self._wanted_drive)
-            if self._must_stop or self._applied_drive is None:
+            if self._must_stop or self._applied_drive is None or self._asleep:
                 wanted = STOPPED
             if wanted == self._applied_drive and not self._must_stop:
                 return
@@ -601,7 +747,9 @@ class Rover:
         if distance is not None:
             self._quiet_since = None
             clear = distance - 0.15  # Everything nearer than this must be empty.
-        elif not self._objects:
+        elif not self._objects or not getattr(self.distance, "seen", True):
+            # After a sleep, the sensor must see something before its silence means anything.
+            self._quiet_since = None
             return
         else:
             # Nothing seen. Wait a moment, as one missed echo looks the same.
@@ -635,7 +783,8 @@ class CameraFeed:
     """Keeps the newest camera picture, turned into a JPEG only when asked for.
 
     The camera uses more power than all the other parts, so it is only on while
-    someone is asking for pictures. One thread opens and closes it.
+    someone is asking for pictures. One thread opens and closes it. After rest(), it
+    is off whoever asks, until resume().
     """
 
     content_type = "image/jpeg"
@@ -645,6 +794,7 @@ class CameraFeed:
         self._idle = idle
         self._ready = threading.Condition()
         self._wanted_until = 0.0
+        self._resting = False
         self._image = None
         self._number = 0
         self._jpeg = (0, b"")
@@ -656,8 +806,22 @@ class CameraFeed:
         return time.monotonic() < self._wanted_until
 
     def _want(self):
-        self._wanted_until = time.monotonic() + self._idle
-        self._ready.notify_all()
+        if not self._resting:
+            self._wanted_until = time.monotonic() + self._idle
+            self._ready.notify_all()
+
+    def rest(self):
+        """Go off now, and stay off."""
+        with self._ready:
+            self._resting = True
+            self._wanted_until = 0.0
+            self._image = None
+            self._ready.notify_all()
+
+    def resume(self):
+        """Go on again when someone next asks for a picture."""
+        with self._ready:
+            self._resting = False
 
     def _run(self):
         while True:
@@ -695,6 +859,8 @@ class CameraFeed:
 
     def _store(self, image):
         with self._ready:
+            if self._resting:
+                return
             self._image = image
             self._number += 1
             self._time = time.monotonic()
@@ -707,18 +873,18 @@ class CameraFeed:
         return self._wanted() and self._image is None and self.problem is None
 
     def latest(self, timeout=5.0):
-        """The newest picture, waking the camera if need be. None if it fails."""
+        """The newest picture, waking the camera if need be. None if it fails or is resting."""
         with self._ready:
             self._want()
-            self._ready.wait_for(lambda: self._image is not None or self.problem, timeout)
+            self._ready.wait_for(lambda: self._image is not None or self.problem or self._resting, timeout)
             return self._image
 
     def frame(self, after, timeout=1.0):
         """Wait for a picture other than number `after`; None if none comes."""
         with self._ready:
             self._want()
-            if not self._ready.wait_for(
-                    lambda: self._image is not None and self._number != after, timeout):
+            self._ready.wait_for(lambda: self._resting or self._image is not None and self._number != after, timeout)
+            if self._image is None or self._number == after:
                 return None
             number, image = self._number, self._image
             if self._jpeg[0] == number:
@@ -746,6 +912,14 @@ class Output:
         except queue.Full:
             raise BusyError("The robot still has a few things to say. Try again in a moment.")
 
+    def forget(self):
+        """Drop whatever is still waiting its turn."""
+        try:
+            while True:
+                self._jobs.get_nowait()
+        except queue.Empty:
+            pass
+
     def _run(self):
         while True:
             self.current = self._jobs.get()
@@ -760,31 +934,100 @@ class Output:
 
 
 class Gauge:
-    """Reads something regularly. level is None when it can't be read."""
+    """Reads something regularly. level is None when it can't be read.
 
-    def __init__(self, name, read, every):
+    rest() ends the reading and resume() begins it again. If the part itself can be
+    switched off, stop and start do that. They may be slow, or never finish, so they
+    have a thread of their own and nothing else waits for them.
+    """
+
+    def __init__(self, name, read, every, start=None, stop=None):
         self._name = name
         self._read = read
         self._every = every
+        self._start = start
+        self._stop = stop
+        self._lock = threading.Lock()
+        self._switching = None  # The newest thread that starts or stops the part.
         self.level = None
         self.seen = False
         self.problem = None
-        threading.Thread(target=self._run, name=name, daemon=True).start()
+        self.answered = False  # It has been read, or has failed, since it last began.
+        self._off = False
+        self._over = threading.Event()  # Set when this turn at reading has ended.
+        self._begin(self._over, every)
 
-    def _run(self):
-        while True:
+    def rest(self, every=None):
+        """Stop reading and forget the last reading. Or, given every, only read that often."""
+        if every is not None:
+            return self._begin(self._new_turn(), every)
+        with self._lock:
+            self._off = True
+            self._over.set()
+            self.level, self.seen, self.problem, self.answered = None, False, None, False
+        if self._stop:
+            self._switch(self._stop)
+
+    def resume(self):
+        over = self._new_turn()
+        if self._off:
+            self._off = False
+            self._switch(lambda: self._start_again(over))
+        else:
+            self._begin(over, self._every)
+
+    def _new_turn(self):
+        with self._lock:
+            self._over.set()
+            self._over = threading.Event()
+            return self._over
+
+    def _switch(self, job):
+        """Start or stop the part, once whatever came before has finished."""
+        before = self._switching
+
+        def run():
+            if before:
+                before.join()
             try:
-                level = self._read()
-                if level is not None:
-                    self.seen = True
-                self.level = level
-                self.problem = None
+                job()
+            except Exception:
+                log.exception("Could not switch the %s off", self._name)
+
+        self._switching = threading.Thread(target=run, name=self._name, daemon=True)
+        self._switching.start()
+
+    def _start_again(self, over):
+        while self._start and not over.is_set():
+            try:
+                self._start()
+                break
             except Exception as error:
-                if self.problem is None:
-                    log.exception("Could not read the %s; retrying", self._name)
-                self.problem = str(error) or type(error).__name__
-                self.level = None
-            time.sleep(self._every)
+                self._note(over, None, error)
+                over.wait(SENSOR_RETRY)
+        self._begin(over, self._every)
+
+    def _begin(self, over, every):
+        threading.Thread(target=self._run, args=(over, every), name=self._name, daemon=True).start()
+
+    def _run(self, over, every):
+        while not over.is_set():
+            try:
+                self._note(over, self._read())
+            except Exception as error:
+                self._note(over, None, error)
+            over.wait(every)
+
+    def _note(self, over, level, error=None):
+        with self._lock:
+            if over.is_set():
+                return  # A reading from before a rest must never be used after it.
+            if error is not None and self.problem is None:
+                log.error("Could not read the %s; retrying", self._name, exc_info=error)
+            self.problem = None if error is None else str(error) or type(error).__name__
+            self.seen = self.seen or level is not None
+            self.level = level
+            self.answered = True
 
 
 def read_battery():
@@ -794,21 +1037,40 @@ def read_battery():
     return {"percent": max(0, min(100, int(percent))), "charging": int(charging) != 0}
 
 
-def make_distance_reader():
-    from pitop import UltrasonicSensor
-    # Few readings to average, so it keeps up with a moving robot.
-    sensor = UltrasonicSensor(DISTANCE_PORT, queue_len=3, max_distance=DISTANCE_MAX)
+class DistanceSensor:
+    """pi-top's distance sensor, which can be switched off and on again."""
 
-    def read():
-        distance = round(sensor.distance, 2)
+    def __init__(self):
+        self._sensor = None
+        self.start()
+
+    def start(self):
+        if self._sensor is None:
+            from pitop import UltrasonicSensor
+            # Few readings to average, so it keeps up with a moving robot.
+            self._sensor = UltrasonicSensor(DISTANCE_PORT, queue_len=3, max_distance=DISTANCE_MAX)
+
+    def stop(self):
+        # On A1 and A3, pi-top's library carries on reading after close(), and a new
+        # sensor would do the same as well. So leave those open, and just don't read them.
+        if DISTANCE_PORT.startswith("D"):
+            # Its pin can't be used again until it is closed, and what it saw goes too.
+            sensor, self._sensor = self._sensor, None
+            if sensor is not None:
+                sensor.close()
+
+    def read(self):
+        distance = round(self._sensor.distance, 2)
         # "Nothing there" and "no sensor there" look the same, so neither is
         # ever shown as "all clear".
         return distance if distance < DISTANCE_MAX else None
 
-    return read
-
 
 class BusyError(Exception):
+    pass
+
+
+class AsleepError(BusyError):
     pass
 
 
@@ -874,6 +1136,10 @@ def connect():
             pan_tilt.calibrate()
         return pan_tilt
 
+    def build_distance():
+        sensor = DistanceSensor()
+        return Gauge("distance", sensor.read, DISTANCE_CHECK_EVERY, sensor.start, sensor.stop)
+
     def open_camera(store):
         from pitop import Camera
         camera = Camera(resolution=(640, 480))
@@ -886,8 +1152,7 @@ def connect():
         camera=CameraFeed(open_camera),
         voice=Output("voice", speak),
         battery=Gauge("battery", read_battery, BATTERY_CHECK_EVERY),
-        distance=attempt("distance", lambda: Gauge(
-            "distance", make_distance_reader(), DISTANCE_CHECK_EVERY)),
+        distance=attempt("distance", build_distance),
         problems=problems,
     )
     rover.greeter = attempt("faces", lambda: Greeter(rover.camera.latest, rover.greet, mount=rover))

@@ -129,7 +129,7 @@ class Rover:
 
         self._wanted_drive = STOPPED
         self._drive_deadline = 0.0
-        self._last_seq = {}
+        self._pages = {}  # What each open page last sent: see drive().
         self.auto_stop = True
         self._used_at = None  # When a page last asked how things are.
         self._saying = None  # The newest words, whether a greeting, and when.
@@ -165,22 +165,40 @@ class Rover:
 
     # --- Called by the web server -------------------------------------------
 
-    def drive(self, x, y, speed, client="", seq=None):
-        """Drive with x (right) and y (forward) from -1 to 1.
+    def drive(self, x, y, speed, client="", seq=None, press=None):
+        """Drive with x (right) and y (forward) from -1 to 1. False if ignored.
 
         seq lets a "stop" beat an older "go" that was delayed on the network.
+        press goes up by one each time a finger or key goes down. Once a press has
+        timed out, a "go" from it is ignored, however late it arrives: only a new
+        press sets the robot off again. A stop is always obeyed.
         """
+        wanted = (clamp(y, 1) * speed, -clamp(x, 1) * speed * TURN_SCALE)
         with self._lock:
-            if seq is not None:
-                if seq <= self._last_seq.get(client, -1):
-                    return False
-                if client not in self._last_seq and len(self._last_seq) >= 50:
-                    self._last_seq.pop(next(iter(self._last_seq)))
-                self._last_seq[client] = seq
-            self._wanted_drive = (clamp(y, 1) * speed, -clamp(x, 1) * speed * TURN_SCALE)
-            self._drive_deadline = time.monotonic() + DRIVE_TIMEOUT
+            if client not in self._pages and len(self._pages) >= 50:
+                self._pages.pop(next(iter(self._pages)))
+            page = self._pages.setdefault(client, {"seq": -1, "press": -1, "until": 0.0})
+            in_time = (seq is None or seq > page["seq"]) and not self._is_over(client, press)
+            if not in_time and wanted != STOPPED:
+                return False
+            self._wanted_drive = wanted
+            if in_time:
+                self._drive_deadline = page["until"] = time.monotonic() + DRIVE_TIMEOUT
+                page["press"] = page["press"] if press is None else press
+            page["seq"] = page["seq"] if seq is None else max(seq, page["seq"])
         self._wake.set()
         return True
+
+    def _is_over(self, client, press):
+        page = self._pages.get(client)
+        if page is None or press is None or press > page["press"]:
+            return False
+        return press < page["press"] or time.monotonic() > page["until"]
+
+    def timed_out(self, client, press):
+        """Did the robot stop hearing from this press, and so give up on it?"""
+        with self._lock:
+            return self._is_over(client, press)
 
     def look(self, pan, tilt):
         """Point the camera: pan is degrees left, tilt is degrees up."""

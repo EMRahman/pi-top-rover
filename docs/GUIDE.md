@@ -21,6 +21,7 @@ Share > Add to Home Screen makes it full screen. Ctrl+C on the Pi stops it.
 | To do this | Touch | Keyboard |
 | --- | --- | --- |
 | Drive | Left pad: tap or hold an arrow, or slide any way | W A S D |
+| Stop at once | Let go | Space or Escape, or let go |
 | Turn the camera | Right pad, or swipe on the picture | Arrow keys |
 | See the camera's angle | Scales on the picture: sideways along the bottom, up and down on the right. The ends show how far it can go | |
 | Camera straight ahead | Tap the middle of the right pad | C |
@@ -43,7 +44,11 @@ camera is only on while a page is open and showing, or while **Auto greet** is o
 goes off after 30 seconds without either, and takes a moment to wake up again.
 
 The motors stop when you let go. They also stop within about a second if the
-tablet loses its connection.
+tablet loses its connection. When it comes back, let go and press again to drive on.
+
+On a keyboard, the robot also stops if you click in a text box or on a slider, or press
+Ctrl, Alt or Cmd, while holding a key. Let go and press again to drive on. If your
+keyboard doesn't have the letters W, A, S and D, use the keys in the same places.
 
 The map is worked out from how far the wheels have turned, so it drifts when
 they slip. Put the robot back where it began and press Restart to start again.

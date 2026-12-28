@@ -28,6 +28,7 @@ from .pin import Pin, TooManyTries
 from .robot import BusyError
 
 PAGE = Path(__file__).resolve().parent / "web" / "index.html"
+ICON = Path(__file__).resolve().parent / "web" / "apple-touch-icon.png"
 MAX_BODY = 4096
 MAX_PHOTO_BODY = 3_000_000
 MAX_TEXT = 200
@@ -111,6 +112,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if url.path == "/":
             self.reply(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+        elif url.path == "/apple-touch-icon.png":
+            self.reply(200, ICON.read_bytes(), "image/png")
         elif url.path == "/state":
             self.rover.used()
             if whole("touched"):  # Someone has touched the page since it last asked.

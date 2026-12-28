@@ -17,7 +17,8 @@ python3 -m rover
 Open the address it prints on any phone or tablet on the same Wi-Fi, and type the
 PIN it prints. Each device only has to do that once. To see the PIN again, run
 `python3 -m rover.pin` on the Pi, in the same folder. In Safari,
-Share > Add to Home Screen makes it full screen. Ctrl+C on the Pi stops it.
+Share > Add to Home Screen makes it full screen (if you already saved a bookmark
+or home screen icon, add it again to see the new robot icon). Ctrl+C on the Pi stops it.
 
 | To do this | Touch | Keyboard |
 | --- | --- | --- |

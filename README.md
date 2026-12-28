@@ -42,13 +42,15 @@ Share > Add to Home Screen makes it full screen. Ctrl+C on the Pi stops it.
 | Greet people by itself | **Auto greet** looks every second | |
 | Add or remove people | **Faces** | |
 | Talk | Type at the top. It is spoken and shown on the robot's screen | |
+| Turn the robot off | Tap the battery, then **Turn off**. The power button on the pi-top starts it again | |
 | Take a photo | The camera button on the picture. Then press and hold the photo, or press **Save** | |
 
 The robot has eyes on its little screen while someone is using it. They blink, look
 where the camera looks, smile when it greets someone and open wide when **Auto-stop**
 holds it back. Afterwards pi-top's own menu comes back.
 
-The robot's battery level is at the top left, and turns red at 15%. To save it, the
+The robot's battery level is at the top left. It turns yellow at 20% and red at 10%. To
+save it, the
 camera is only on while a page is open and showing, or while **Auto greet** is on. It
 goes off after 30 seconds without either, and takes a moment to wake up again.
 
@@ -80,7 +82,8 @@ also starts again by itself if it crashes. To look after it:
 | Start it again | `systemctl --user start rover` |
 | No longer start with the Pi | `systemctl --user disable --now rover` |
 
-The Pi itself uses most of the power, so shut it down when you have finished.
+The Pi itself uses most of the power, so turn it off when you have finished: tap the
+battery on the page.
 
 ## Path lines and distance
 
@@ -150,7 +153,7 @@ To change the code and copy it to your own robot, see [AGENTS.md](AGENTS.md).
 ## Security
 
 This is made for a home Wi-Fi you trust. Only devices that know the PIN can drive
-the robot, watch the camera, or see and change the saved faces, and other websites
+the robot, turn it off, watch the camera, or see and change the saved faces, and other websites
 can't reach it through your browser. But nothing is encrypted, so someone skilled
 on the same Wi-Fi could still listen in. So:
 

@@ -17,7 +17,7 @@ from rover import simulator
 from rover.face import Face, draw
 from rover.faces import FaceError, Greeter
 from rover.pin import WRONG_TRIES, Pin
-from rover.robot import DRIVE_TIMEOUT, GUIDE, PAN_LIMIT, SERVO_SCALE, STOPPED, CameraFeed, Gauge, Rover
+from rover.robot import DRIVE_TIMEOUT, GUIDE, PAN_LIMIT, SERVO_SCALE, STOPPED, BusyError, CameraFeed, Gauge, Rover, power_off
 from rover.server import is_home_address, main, make_server
 
 
@@ -338,6 +338,19 @@ class FaceTest(unittest.TestCase):
             self.assertTrue(box[0] > 0 and box[1] > 0 and box[2] < 128 and box[3] < 64, box)
 
 
+class PowerOffTest(unittest.TestCase):
+    def test_asks_whether_it_is_allowed_first(self):
+        for code in (0, 1):
+            with mock.patch("rover.robot.subprocess.run") as run, mock.patch("rover.robot.threading.Timer") as timer:
+                run.return_value.returncode = code
+                if code:
+                    self.assertRaises(BusyError, power_off)
+                else:
+                    power_off()
+                self.assertEqual(run.call_args[0][0], ["sudo", "-n", "-l", "systemctl", "poweroff"])
+                self.assertEqual(timer.called, not code)
+
+
 class WebTest(unittest.TestCase):
     def setUp(self):
         self.rover = simulator.connect()
@@ -375,7 +388,7 @@ class WebTest(unittest.TestCase):
             self.cookie = cookie
             for path in ("/state", "/frame?after=0", "/faces", "/faces/photo?id=x", "/nothing"):
                 self.assertEqual(self.call("GET", path)[0], 401, path)
-            for path in ("/drive", "/look", "/say", "/guide", "/auto-stop", "/reset-map", "/faces",
+            for path in ("/drive", "/look", "/say", "/guide", "/auto-stop", "/reset-map", "/turn-off", "/faces",
                          "/faces/remove", "/faces/test", "/faces/watch", "/pin/"):
                 self.assertEqual(self.call("POST", path, "{}")[0], 401, path)
             self.assertEqual(self.call("GET", "/")[0], 200)  # The page itself, to type the PIN on.
@@ -447,6 +460,18 @@ class WebTest(unittest.TestCase):
             self.assertIs(json.loads(self.call("GET", "/state")[1])["auto_stop"], on)
         self.assertEqual(self.call("POST", "/auto-stop", '{"on": "no"}')[0], 400)
         self.assertTrue(self.rover.auto_stop)
+
+    def test_turning_off(self):
+        calls = []
+        self.rover.power_off = lambda: calls.append(self.rover._wanted_drive)
+        self.assertEqual(self.drive(), 200)
+        self.assertEqual(self.call("GET", "/turn-off")[0], 404)  # A link can't do it.
+        self.assertEqual(self.call("POST", "/turn-off", "{}", {"Origin": "http://elsewhere.example"})[0], 403)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.call("POST", "/turn-off", "{}")[0], 200)
+        self.assertEqual(calls, [STOPPED])  # The wheels stop first.
+        self.rover.power_off = None
+        self.assertEqual(self.call("POST", "/turn-off", "{}")[0], 503)
 
     def test_refuses_bad_requests(self):
         for bad in ({"x": float("nan")}, {"y": "fast"}, {"speed": None}, {"seq": True}):

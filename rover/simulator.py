@@ -163,6 +163,7 @@ def connect():
                   guide_file=guide_file, simulated=True)
     camera.rover = rover
     rover.practice_folder = folder
+    rover.power_off = lambda: print("A real robot would turn off now.", flush=True)
     rover.distance = Gauge("distance", lambda: pretend_distance(rover), 0.1)
     rover.greeter = Greeter(lambda: "room", rover.greet, PretendFaces, folder.name)
     return rover

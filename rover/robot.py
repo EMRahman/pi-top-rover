@@ -113,6 +113,7 @@ class Rover:
         self._guide_file = Path(guide_file)
         self._guide = self._load_guide()
         self.simulated = simulated
+        self.power_off = None  # What turns the Pi off, if anything can.
         self._problems = dict(problems or {})
 
         self._lock = threading.Lock()
@@ -207,6 +208,15 @@ class Rover:
         # The screen is read from behind the robot, so its left is the robot's left.
         return {"mood": mood, "text": words,
                 "gaze": [round(-pan / PAN_LIMIT, 2), round(tilt / TILT_LIMIT, 2)]}
+
+    def turn_off(self):
+        """Stop driving, then turn the whole pi-top off."""
+        if self.power_off is None:
+            raise BusyError("The robot can't turn itself off")
+        with self._lock:
+            self._wanted_drive = STOPPED
+        self._wake.set()
+        self.power_off()
 
     def reset_map(self):
         with self._lock:
@@ -579,6 +589,22 @@ def speak(text):
         raise RuntimeError("Speech failed: " + (detail[-1] if detail else "no details"))
 
 
+def power_off():
+    command = ["sudo", "-n", "systemctl", "poweroff"]
+    # Ask first whether it is allowed, so that the page can be told.
+    allowed = subprocess.run(command[:2] + ["-l"] + command[2:], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    if allowed.returncode:
+        raise BusyError("This Pi won't let the program turn it off. Use the pi-top's own menu")
+
+    def go():
+        log.info("Turning off, as asked on the page")
+        if subprocess.run(command, stdin=subprocess.DEVNULL).returncode:
+            log.error("The Pi would not turn off")
+
+    threading.Timer(1.0, go).start()  # Leave time to answer the page.
+
+
 def connect():
     """Find the real hardware. Missing parts become messages, not crashes."""
     problems = {}
@@ -627,4 +653,5 @@ def connect():
     rover.greeter = attempt("faces", lambda: Greeter(rover.camera.latest, rover.greet))
     rover._problems.update(problems)
     rover.screen = Face(rover.expression)
+    rover.power_off = power_off
     return rover

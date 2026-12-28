@@ -42,14 +42,16 @@ a, button, input, label { touch-action: manipulation; } /* No double-tap zoom. *
 .box::placeholder { color: var(--soft); opacity: 1; }
 .pill { height: 44px; padding: 0 20px; border-radius: 22px; background: var(--paper); color: var(--ink); white-space: nowrap; }
 
-#battery { flex: none; display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
+#battery { flex: none; height: 44px; padding: 0; background: none; color: inherit; display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
 #battery[hidden] { display: none; }
 #battery i { position: relative; width: 28px; height: 15px; padding: 2px; border: 2px solid var(--paper); border-radius: 5px; }
 #battery i::after { content: ""; position: absolute; right: -5px; top: 3px; width: 2px; height: 5px; border-radius: 1px; background: var(--paper); }
 #battery b { display: block; height: 100%; border-radius: 1px; background: var(--paper); }
 #battery.charging b { background: #4ade80; }
-#battery.low { color: #ff8a80; }
-#battery.low b { background: #ff5a4d; }
+#battery.low { color: var(--drive); }
+#battery.low b { background: var(--drive); }
+#battery.empty { color: #ff5a4d; }
+#battery.empty b { background: #ff5a4d; }
 
 /* What the robot sees */
 .view { grid-area: view; position: relative; min-height: 0; }
@@ -112,13 +114,13 @@ a, button, input, label { touch-action: manipulation; } /* No double-tap zoom. *
 }
 #shoot svg { display: block; fill: var(--paper); }
 
-#panel, #lock, #photo {
+#panel, #lock, #photo, #power {
   position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 1; overflow-y: auto; touch-action: pan-y;
   -webkit-overflow-scrolling: touch; background: var(--shell);
   padding: calc(12px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
 }
-#panel[hidden], #lock[hidden], #photo[hidden] { display: none; }
-#photo { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; }
+#panel[hidden], #lock[hidden], #photo[hidden], #power[hidden] { display: none; }
+#photo, #power { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; }
 #photo img { min-height: 0; max-width: 100%; object-fit: contain; border-radius: 14px; -webkit-touch-callout: default; -webkit-user-select: auto; user-select: auto; }
 #photo a { display: grid; place-items: center; text-decoration: none; }
 #lock { z-index: 2; display: grid; place-content: center; gap: 14px; text-align: center; }
@@ -127,7 +129,7 @@ a, button, input, label { touch-action: manipulation; } /* No double-tap zoom. *
 #panel header { display: flex; align-items: center; justify-content: space-between; }
 h2 { font-size: 26px; line-height: 1.1; }
 h3 { font-size: 18px; }
-#panel p, #lock p, #photo p { color: var(--soft); font-weight: 500; }
+#panel p, #lock p, #photo p, #power p { color: var(--soft); font-weight: 500; }
 #people { list-style: none; padding: 0; display: grid; gap: 10px; }
 #people li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px; border-radius: 18px; background: var(--raised); }
 #people img { width: 56px; height: 56px; border-radius: 14px; object-fit: cover; background: var(--shell); }
@@ -142,6 +144,7 @@ h3 { font-size: 18px; }
 #photos::file-selector-button { font: inherit; border: 0; height: 44px; padding: 0 18px; margin-right: 12px; border-radius: 22px; background: var(--raised); color: var(--paper); }
 #photos::-webkit-file-upload-button { font: inherit; border: 0; height: 44px; padding: 0 18px; margin-right: 12px; border-radius: 22px; background: var(--raised); color: var(--paper); }
 .row { display: flex; gap: 10px; }
+#turnOff { background: #ff5a4d; }
 .row .plain { background: none; color: var(--paper); }
 [hidden] { display: none; }
 
@@ -206,7 +209,7 @@ h3 { font-size: 18px; }
 <body>
 
 <form id="say">
-  <div id="battery" role="img" hidden><i><b></b></i><span></span></div>
+  <button id="battery" type="button" hidden><i><b></b></i><span></span></button>
   <label class="hidden" for="text">What the robot should say</label>
   <input class="box" id="text" maxlength="200" autocomplete="off" enterkeyhint="send" placeholder="Make the robot say…">
   <button class="pill">Say it</button>
@@ -288,6 +291,13 @@ h3 { font-size: 18px; }
   <div class="row"><a class="pill" id="savePhoto">Save</a><button class="pill plain" id="closePhoto" type="button">Done</button></div>
 </section>
 
+<section id="power" aria-label="Turn off" hidden>
+  <h2>Turn off the robot?</h2>
+  <p id="powerLevel"></p>
+  <p>To start it again, press the power button on the pi-top.</p>
+  <div class="row"><button class="pill" id="turnOff" type="button">Turn off</button><button class="pill plain" id="keepOn" type="button">Cancel</button></div>
+</section>
+
 <form id="lock" aria-label="PIN" hidden>
   <h2>Type the robot's PIN</h2>
   <p>It is shown on the Pi when the program starts.<br>You only need to do this once on each device.</p>
@@ -364,14 +374,31 @@ function showBattery(battery) {
   const box = $("battery");
   box.hidden = !battery;
   if (!battery) return;
-  const { percent, charging } = battery, low = percent <= 15 && !charging;
+  const { percent, charging } = battery, empty = percent <= 10 && !charging, low = percent <= 20 && !charging && !empty;
   box.querySelector("span").textContent = percent + "%";
   box.querySelector("b").style.width = percent + "%";
   box.classList.toggle("charging", charging);
   box.classList.toggle("low", low);
-  box.setAttribute("aria-label", `Robot battery ${percent}%${charging ? ", charging" : ""}`);
-  notice("battery", low && `The robot's battery is low (${percent}%). Charge it soon.`);
+  box.classList.toggle("empty", empty);
+  box.setAttribute("aria-label", `Robot battery ${percent}%${charging ? ", charging" : ""}. Turn off…`);
+  $("powerLevel").textContent = `The battery is at ${percent}%${charging ? " and charging" : ""}.`;
+  notice("battery", empty && `The robot's battery is very low (${percent}%). Charge it now.`);
 }
+
+/* ---- Turning the whole robot off: tap the battery, then say yes ---- */
+let turnedOff = false;
+$("battery").addEventListener("click", () => { letGo(); $("power").hidden = false; $("keepOn").focus(); });
+$("keepOn").addEventListener("click", () => { $("power").hidden = true; });
+$("turnOff").addEventListener("click", async () => {
+  $("turnOff").disabled = true;
+  try {
+    await send("/turn-off", {});
+    turnedOff = true;
+    notice("offline", "The robot is turning off…");
+  } catch (error) { flash(error.message); }
+  $("turnOff").disabled = false;
+  $("power").hidden = true;
+});
 
 /* ---- A pad: press an arrow, or slide a finger in any direction ---- */
 function pad(element, { start, move, end, centre }) {
@@ -520,7 +547,7 @@ for (const type of ["pointerup", "pointercancel"]) picture.addEventListener(type
 const held = new Set();
 const axis = (plus, minus) => held.has(plus) - held.has(minus);
 function keys(event, down) {
-  if (locked || !$("panel").hidden || !$("photo").hidden || event.target.id === "text" || event.target.type === "range" || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (locked || !$("panel").hidden || !$("photo").hidden || !$("power").hidden || event.target.id === "text" || event.target.type === "range" || event.metaKey || event.ctrlKey || event.altKey) return;
   const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
   const driving = "wasd".includes(key), looking = key.startsWith("Arrow");
   if (looking && event.target.name === "speed") return;
@@ -946,6 +973,7 @@ async function follow() {
     try {
       const reply = await request(`/state?trail_id=${trailId}&from=${trail.length}`, {}, 2000);
       const state = await reply.json();
+      if (misses > 1) turnedOff = false; // It is back.
       misses = 0;
       if (state.trail_id !== trailId) { trailId = state.trail_id; trail = []; }
       trail = trail.slice(0, state.trail_from).concat(state.trail);
@@ -953,7 +981,7 @@ async function follow() {
       if (performance.now() - touchedLook > 1000) aim = { pan: state.look[0], tilt: state.look[1] };
       const { problems } = state;
       const frozen = performance.now() - pictureAt > 2000;
-      notice("offline", "");
+      notice("offline", turnedOff && "The robot is turning off…");
       showBattery(state.battery);
       showDistance(state.distance);
       if (performance.now() - stopTouched > 1500) showAutoStop(state.auto_stop);
@@ -975,7 +1003,7 @@ async function follow() {
       drawMap();
     } catch {
       if (!locked && ++misses > 1) {
-        notice("offline", "Lost the robot. It stops by itself. Reconnecting…");
+        notice("offline", turnedOff ? "The robot is off. Press the power button on the pi-top to start it again." : "Lost the robot. It stops by itself. Reconnecting…");
         showDistance(null);
         document.body.classList.add("stale");
       }

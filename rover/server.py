@@ -171,6 +171,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(data.get("on"), bool):
                     raise ValueError("on must be true or false")
                 self.rover.auto_stop = data["on"]
+            elif self.path == "/turn-off":
+                self.rover.turn_off()
             elif self.path == "/reset-map":
                 self.rover.reset_map()
             elif self.path.startswith("/faces"):

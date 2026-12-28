@@ -105,6 +105,8 @@ BATTERY_CHECK_EVERY = 10.0
 BATTERY_CHECK_ASLEEP = 60.0
 DISTANCE_CHECK_EVERY = 0.1
 GYRO_CHECK_STILL = 0.25  # While driving, it is read every time round instead.
+GYRO_GAP = 0.3  # Seconds between two readings; after longer, how it turned in between is a guess.
+ROLLS_ON = 0.5  # Seconds after stopping in which the robot may still be moving.
 
 # For drawing the robot's path on the video. The first three can be changed on
 # the page (Lines > Adjust), which saves them in guide.json.
@@ -236,6 +238,10 @@ class Rover:
         self._gyro = gyro  # Gives how fast the robot is turning: x, y and z, in degrees per second.
         self._gyro_at = 0.0
         self._gyro_failed = False
+        self._moved_at = -math.inf  # When the wheels were last asked to move.
+        self._turning = None  # When the last turning speed was felt, and that speed, if there was one.
+        self._counted = None  # What the counters said last time.
+        self._missed_turn = 0.0  # Turning, in radians, that the counters got wrong and the map still needs.
         self._pose = (0.0, 0.0, 0.0)  # metres forward, metres left, radians left
         self._trail = [(0.0, 0.0)]
         self._trail_id = int(time.time())  # Not one that a page knows from before a restart.
@@ -840,7 +846,11 @@ class Rover:
             servo.target_angle = max(low, min(high, angle / SERVO_SCALE))
 
     def _track(self):
-        """Estimate where the robot is from how far each wheel has turned."""
+        """Estimate where the robot is.
+
+        The counters say how far it went. The gyroscope says how far it turned, if there is
+        one and the wheel check has got to know it; otherwise the counters say that too.
+        """
         if self._drive is None:
             return
         left = self._drive.left_motor.distance
@@ -850,19 +860,32 @@ class Rover:
         speed = self._wheel_speed.measure(now, left, right, forward)
         with self._lock:
             self._speed, self._speed_at = speed, now
-        self._check_wheels(now, left, right)
+        wanted = self._wheel_speeds()
+        if wanted != STOPPED:
+            self._moved_at = now
+        moving = now - self._moved_at <= ROLLS_ON
+        spin = self._read_gyro(now, moving)
+        self._check_wheels(now, wanted, left, right, spin)
+        felt = self._felt_turn(now, spin, moving)
         if self._wheels is None:
-            self._wheels = (left, right)
+            self._wheels = self._counted = (left, right)
             return
+        if felt is not None:
+            counted = (right - self._counted[1]) - (left - self._counted[0])
+            self._missed_turn += felt - counted / self._drive.wheel_separation
+        self._counted = (left, right)
         # The counters move in 2 cm steps, so ease towards each new reading.
         old_left, old_right = self._wheels
         d_left = (left - old_left) * 0.35
         d_right = (right - old_right) * 0.35
         self._wheels = (old_left + d_left, old_right + d_right)
+        # Ease this in as well, so that the turns and the distance stay in step.
+        missed = self._missed_turn * 0.35
+        self._missed_turn -= missed
 
         with self._lock:
             x, y, heading = self._pose
-            turned = (d_right - d_left) / self._drive.wheel_separation
+            turned = (d_right - d_left) / self._drive.wheel_separation + missed
             moved = (d_left + d_right) / 2
             x += moved * math.cos(heading + turned / 2)
             y += moved * math.sin(heading + turned / 2)
@@ -875,11 +898,23 @@ class Rover:
             if abs(turned) < 0.05:  # The sensor lags too much in a fast turn.
                 self._map_objects()
 
-    def _check_wheels(self, now, left, right):
+    def _felt_turn(self, now, spin, moving):
+        """How far the robot turned since the last time round, going by the gyroscope, or None."""
+        before = self._turning
+        if not moving:
+            # Add nothing up, or its small errors would slowly turn the map.
+            self._turning = (now, 0.0)
+            return None
+        speed = self._wheel_check.turning(spin)
+        self._turning = None if speed is None else (now, speed)
+        if speed is None or before is None or now - before[0] > GYRO_GAP:
+            return None
+        return (before[1] + speed) / 2 * (now - before[0])
+
+    def _check_wheels(self, now, wanted, left, right, spin):
         """Is one wheel turning less than the other, or slipping?"""
-        wanted = self._wheel_speeds()
         before = self._wheel_check.fault
-        self._wheel_check.update(now, wanted, left, right, self._read_gyro(now, wanted != STOPPED))
+        self._wheel_check.update(now, wanted, left, right, spin)
         fault = self._wheel_check.fault
         if fault and fault != before:
             log.warning("The %s wheel isn't keeping up. Check it for a loose bolt or something stuck", fault)
@@ -908,7 +943,7 @@ class Rover:
         try:
             spin = self._gyro()
         except Exception:
-            # Only the wheel check needs it, so the map and the driving carry on.
+            # The map can do without it, and driving never needs it, so carry on.
             if not self._gyro_failed:
                 log.exception("Could not read the gyroscope; retrying")
             self._gyro_failed = True

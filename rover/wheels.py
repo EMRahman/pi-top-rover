@@ -29,7 +29,8 @@ SAME = 0.2  # Speeds this close, as a part of the faster one, count as the same.
 LONGEST_GAP = 0.5  # Seconds without a reading before starting again.
 
 STILL = 1.0  # Seconds after stopping before the robot is surely still.
-STILL_READINGS = 5
+STILL_READINGS = 5  # How many to compare, to see that it is still.
+STILL_KEPT = 40  # How many to average, once there are that many. The map needs a good average.
 STILL_SPREAD = 2.0  # degrees per second; if readings differ by more, someone is moving it
 
 AGREE = 0.8  # Two directions agree if they are within about 35 degrees: this is the cosine.
@@ -95,7 +96,7 @@ class WheelCheck:
         self._rows = []  # Time, then how far each wheel should have gone, and did, and the turning.
 
         self._stopped_at = None
-        self._still = deque(maxlen=STILL_READINGS)
+        self._still = deque(maxlen=STILL_KEPT)
         self._offset = None  # What the gyroscope says when nothing moves. It is never quite 0.
         # Which way is up for the gyroscope, learned by turning on the spot.
         self.up = pointing(up) if up else None
@@ -109,10 +110,24 @@ class WheelCheck:
 
     @property
     def needs(self):
-        """What it needs before it can notice a slipping wheel: "still", "turn" or None."""
+        """What it needs before the gyroscope can be used: "still", "turn" or None."""
         if self._offset is None:
             return "still"
         return "turn" if self.up is None or self._other_up else None
+
+    def turning(self, spin):
+        """How fast the robot is turning left, in radians per second, going by the gyroscope.
+
+        None if there is no reading, or while it still needs something: see above.
+        """
+        felt = self._felt(spin)
+        return sum(rate * part for rate, part in zip(felt, self.up)) if felt and not self.needs else None
+
+    def _felt(self, spin):
+        """A reading in radians per second, less what it says when nothing moves."""
+        if self._offset is None or spin is None or any(map(math.isnan, spin)):
+            return None
+        return [math.radians(rate - offset) for rate, offset in zip(spin, self._offset)]
 
     def update(self, now, wanted, left, right, spin=None):
         """Take one set of readings.
@@ -160,16 +175,18 @@ class WheelCheck:
         if spin is None or now - self._stopped_at < STILL:
             return
         self._still.append(spin)
+        if len(self._still) < STILL_READINGS:
+            return
         sides = list(zip(*self._still))
-        if len(self._still) == STILL_READINGS and all(max(side) - min(side) <= STILL_SPREAD for side in sides):
-            self._offset = [sum(side) / len(side) for side in sides]
+        if any(max(side[-STILL_READINGS:]) - min(side[-STILL_READINGS:]) > STILL_SPREAD for side in sides):
+            self._still.clear()
+            return
+        self._offset = [sum(side) / len(side) for side in sides]
 
     def _judge(self, on_the_spot, want_left, want_right, left, right, *spin):
         turning = (right - left) / self._separation  # What the counters say, in radians per second.
-        felt = None
-        if self._offset is not None and not any(map(math.isnan, spin)):
-            felt = [math.radians(rate - offset) for rate, offset in zip(spin, self._offset)]
         if on_the_spot:
+            felt = self._felt(spin)
             # A slipping wheel makes these turns slower, but never the other way round.
             # Motors that hardly turned, as when something holds them, say nothing.
             if felt and turning / ((want_right - want_left) / self._separation) >= 0.5:
@@ -182,8 +199,8 @@ class WheelCheck:
         self._slow.add(slower(share_left - share_right))
 
         straight = abs(want_left - want_right) <= SAME * max(abs(want_left), abs(want_right))
-        if felt and not self.needs and straight:
-            veering = sum(rate * part for rate, part in zip(felt, self.up))
+        veering = self.turning(spin)
+        if straight and veering is not None:
             self._slipping.add(slower((turning - veering) * self._separation / ((left + right) / 2)))
 
     def _learn_up(self, up):

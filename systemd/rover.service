@@ -1,6 +1,6 @@
 # Starts the rover when the Pi starts, and again if it crashes. It runs as the
 # normal user, not root, so that the robot's voice can use that user's sound.
-# To install it, see "Start when the Pi starts" in README.md.
+# To install it, see "Start when the Pi starts" in docs/GUIDE.md.
 
 [Unit]
 Description=pi-top rover

@@ -2,22 +2,24 @@
 
 # pi-top rover
 
-Drive a pi-top [4] robot from a phone or tablet, with live video, obstacle
-detection, face recognition and spoken greetings. There is a simulator too, so
-you can try it without a robot.
+Turn a pi-top [4] rover into a robot you drive from your phone or tablet. It runs in
+the browser, so there is no app to install on your device.
 
-| Folder | What's in it |
-| --- | --- |
-| `rover/` | The program: `server.py` (web server), `robot.py` (motors, camera, sensors), `faces.py` (recognising people), `face.py` (the robot's own eyes), `pin.py`, `simulator.py` and the page in `web/` |
-| `examples/` | `robot_moves.py`, a small first program: type a command, the robot makes one short move |
-| `systemd/` | Starts the program when the Pi starts, if you want that |
-| `tests/` | Tests, which need no robot |
-| `docs/` | The picture above |
-| `data/` | Made on the robot: saved faces, face models, settings and the PIN. Git ignores it |
+## What it does
 
-## Drive it from a tablet
+- **Drive with your thumbs**, or with the keyboard on a laptop. It stops when you let go.
+- **See what it sees:** live video, a camera you can point around, and photos you can save.
+- **Avoid bumps:** path lines and distance warnings on the video, and auto-stop before
+  it drives into things.
+- **Map where it has been**, and roughly where it saw obstacles.
+- **Greet people by name:** it recognises the faces you add, on the robot itself.
+- **Talk through it:** what you type is spoken aloud and shown on its screen.
+- **Give it some character:** eyes that blink, look around and smile.
+- **Try it without a robot**, using the built-in practice mode.
 
-On the Pi:
+## Quick start
+
+On the robot's Pi:
 
 ```
 git clone https://github.com/EMRahman/pi-top-rover.git
@@ -26,148 +28,57 @@ sudo apt install espeak-ng     # once, to give the robot a voice
 python3 -m rover
 ```
 
-Open the address it prints on any phone or tablet on the same Wi-Fi, and type the
-PIN it prints. Each device only has to do that once. In Safari,
-Share > Add to Home Screen makes it full screen. Ctrl+C on the Pi stops it.
+Open the address it prints on a phone or tablet on the same Wi-Fi, and type the PIN
+it prints. For face recognition and starting with the Pi, see the
+[guide](docs/GUIDE.md).
 
-| To do this | Touch | Keyboard |
-| --- | --- | --- |
-| Drive | Left pad: tap or hold an arrow, or slide any way | W A S D |
-| Turn the camera | Right pad, or swipe on the picture | Arrow keys |
-| See the camera's angle | Scales on the picture: sideways along the bottom, up and down on the right. The ends show how far it can go | |
-| Camera straight ahead | Tap the middle of the right pad | C |
-| Refuse to drive into things | **Auto-stop**, on by default | |
-| Show or hide the path lines | **Lines** | |
-| See who's there | **Who's there?** looks once, greets anyone it knows, and shows how sure it is | |
-| Greet people by itself | **Auto greet** looks every second | |
-| Add or remove people | **Faces** | |
-| Talk | Type at the top. It is spoken and shown on the robot's screen | |
-| Turn the robot off | Tap the battery, then **Turn off**. The power button on the pi-top starts it again | |
-| Take a photo | The camera button on the picture. Then press and hold the photo, or press **Save** | |
+No robot? Run `python3 -m rover --dry-run` on your computer.
 
-The robot has eyes on its little screen while someone is using it. They blink, look
-where the camera looks, smile when it greets someone and open wide when **Auto-stop**
-holds it back. Afterwards pi-top's own menu comes back.
+## Or ask an AI agent to set it up
 
-The robot's battery level is at the top left. It turns yellow at 20% and red at 10%. To
-save it, the
-camera is only on while a page is open and showing, or while **Auto greet** is on. It
-goes off after 30 seconds without either, and takes a moment to wake up again.
+Copy this into a coding agent that can run commands on your computer, such as
+Claude Code, on the same Wi-Fi as the robot:
 
-The motors stop when you let go. They also stop within about a second if the
-tablet loses its connection.
+```text
+Help me set up and use the pi-top rover: https://github.com/EMRahman/pi-top-rover
 
-The map is worked out from how far the wheels have turned, so it drifts when
-they slip. Put the robot back where it began and press Restart to start again.
+First read README.md, docs/GUIDE.md and AGENTS.md in that repository. Then take me
+through it one step at a time, in plain words, checking each step worked.
 
-The map also shows what the distance sensor sees. The coloured block is what is ahead
-now: green, yellow, then red. Orange squares are things it saw earlier, within 1.5 m.
-They are rubbed out if it later sees straight through that spot. They are estimates: the
-sensor can't tell how wide something is, and they drift with the map.
+1. Ask whether I have the robot. If I don't, run the practice robot on this computer
+   (python3 -m rover --dry-run) and show me around the page.
+2. If I do, connect to it with SSH (usually pi@pi-top.local). If it needs a password,
+   don't ask me to paste it here: tell me how to set up an SSH key myself.
+3. Get the program into ~/pi-top-rover on the Pi and install the voice. If that
+   folder already exists, tell me what is in it before changing anything, and never
+   delete or overwrite its data folder.
+4. Ask whether it should start whenever the Pi starts. If not, give me the command
+   to run it myself.
+5. Offer to set up face recognition.
+6. Help me open the page on my phone, then try driving, the camera, auto-stop, photos,
+   talking and faces.
 
-## Start when the Pi starts
-
-This is optional. It expects the project in `~/pi-top-rover`. On the Pi, stop the
-program if it is running, then:
-
-```
-sudo loginctl enable-linger $USER
-systemctl --user enable --now ~/pi-top-rover/systemd/rover.service
+Keep to these rules:
+- Ask before installing, starting or stopping anything on the robot.
+- Before the motors first run, have me lift the wheels off the floor. Don't drive the
+  robot yourself unless I ask.
+- Never open, copy or show anything in the data folder. It holds faces and the PIN.
+  Tell me how to read the PIN myself, and don't repeat it if it appears in a log.
+- Don't make the robot reachable from the internet.
+- Don't change the code unless I ask.
 ```
 
-Then open `http://pi-top.local:8080` (or the Pi's own name or address). The program
-also starts again by itself if it crashes. To look after it:
+## Before you drive
 
-| To do this | On the Pi |
-| --- | --- |
-| See if it is running | `systemctl --user status rover` |
-| See the PIN | `cat ~/pi-top-rover/data/pin.json` |
-| See its messages | `journalctl _SYSTEMD_USER_UNIT=rover.service` |
-| Stop it until the next start | `systemctl --user stop rover` |
-| Start it again | `systemctl --user start rover` |
-| No longer start with the Pi | `systemctl --user disable --now rover` |
+- **It cannot see stairs going down.** Auto-stop only knows about things ahead of it.
+- **Use it only on a home Wi-Fi you trust.** A PIN protects it, but nothing is encrypted.
+  See [Security](docs/GUIDE.md#security).
 
-The Pi itself uses most of the power, so turn it off when you have finished: tap the
-battery on the page.
+## More
 
-## Path lines and distance
-
-The lines on the video show the floor the robot will cover, with marks at 25 cm,
-50 cm and 1 m. They bend as you steer, and stay on the floor when you turn the
-camera. To match them to your robot, press **Adjust** and set the lens height and
-robot width from a ruler. Level is already measured: change it only if the camera
-has been knocked or refitted. The settings are saved on the robot.
-
-The camera gives a small nod after it moves down. That takes up the slack in the
-tilt joint, so it always ends up at the same angle. If you tighten the joint, set
-`TILT_DIP` to 0 at the top of `rover/robot.py`.
-
-The ultrasonic sensor adds a coloured wall and a distance when something is
-ahead: green, then yellow under 50 cm, then red with a red frame under 25 cm. Plug
-it into **D3**, or change `DISTANCE_PORT` at the top of `rover/robot.py`. Ports A1 and A3
-need expansion plate firmware 22 or newer. **Adjust** shows the live reading.
-
-**The sensor looks forward, so it cannot see stairs going down.** It can also miss
-soft, thin or slanted things. Near stairs, go slowly and stay close enough to
-catch it.
-
-**Auto-stop** keeps the robot from driving forward when the sensor sees something
-about 20 cm away. It can still turn and reverse. It brakes earlier at higher speeds.
-It switches back on each time the program starts. It only knows what the sensor
-sees, so it cannot stop at stairs, and does nothing if the sensor is unplugged.
-Change the distance with `AUTO_STOP_AT` at the top of `rover/robot.py`.
-
-## Recognising faces
-
-Run this once on the Pi. It downloads two files (39 MB) from OpenCV's collection:
-
-```
-python3 -m rover.get_face_models
-```
-
-Then press **Faces** on the page, choose one or more photos of a person, and type
-what the robot should say. Clear photos facing the camera work best. A few taken
-in different light help.
-
-With **Auto greet** on, the robot greets someone when they appear, and again only
-after they have been out of sight for a minute. It is off each time the program
-starts. If it mixes people up, raise `SAME_PERSON` at the top of `rover/faces.py`; if
-it misses people, lower it.
-
-Face prints, one small picture of each person and the greetings are kept in the
-`data/faces` folder on the Pi. **Remove** deletes them. It can be fooled by a
-photo of someone, so don't use it as a lock.
-
-## Try it without the robot
-
-```
-python3 -m rover --dry-run
-python3 -m unittest
-```
-
-To change the code and copy it to your own robot, see [AGENTS.md](AGENTS.md).
-
-## If something is wrong
-
-- **Drives or turns the wrong way:** check the ports at the top of `rover/robot.py` (M3 left, M0 right).
-- **Camera turns the wrong way, or not at all:** check the ports at the top of `rover/robot.py` (S0 pan, S3 tilt).
-- **The camera should turn further, or less:** change `PAN_LIMIT` and `TILT_LIMIT` at the top of `rover/robot.py`. The motors allow up to 90, but make sure the mount and cable don't catch.
-- **You want a different PIN:** change `pin` in `data/pin.json` on the Pi (4 to 12 digits) and restart. Every device then has to type the new one.
-- **Something is not working:** the page names the part, and the Pi's terminal has the details.
-
-## Security
-
-This is made for a home Wi-Fi you trust. Only devices that know the PIN can drive
-the robot, turn it off, watch the camera, or see and change the saved faces, and other websites
-can't reach it through your browser. But nothing is encrypted, so someone skilled
-on the same Wi-Fi could still listen in. So:
-
-- Do not forward the port to the internet.
-- Do not use it on public, school or shared Wi-Fi.
-- Stop the program when you are not using it.
-- Never commit the `data/` folder. It holds people's faces and the PIN.
+- [Guide](docs/GUIDE.md): every control, setup, adjusting, fixing problems and security.
+- [Working on the code](AGENTS.md): for people and AI agents changing the program.
 
 ## Licence
 
-[MIT](LICENSE): use it, change it and share it, as long as you keep the copyright
-notice. The face models are downloaded separately and have their own licences.
+[MIT](LICENSE). The face models are downloaded separately and have their own licences.

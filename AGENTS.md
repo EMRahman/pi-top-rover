@@ -1,7 +1,12 @@
 # Working on this project
 
 Notes for anyone changing the code, and for AI coding agents. What the robot does
-and how to use it is in [README.md](README.md).
+and how to use it is in [README.md](README.md) and [docs/GUIDE.md](docs/GUIDE.md).
+
+Only helping someone set up or use the robot? Follow the guide. Don't change the code
+unless they ask, but do keep to "Rules to keep" below, ask before starting or stopping
+anything on the rover, and have them lift the wheels off the floor before the motors
+first run.
 
 ## The order to work in
 
@@ -20,7 +25,7 @@ Agents: ask before pushing, and before starting or stopping anything on the rove
 ## Copying to the rover
 
 The rover is `pi@pi-top.local`, and the program lives in `~/pi-top-rover`. It normally
-runs as a service that starts with the Pi (see README.md). From this folder run:
+runs as a service that starts with the Pi (see docs/GUIDE.md). From this folder run:
 
 ```
 rsync -av --delete --exclude /data --exclude .git --exclude __pycache__ --exclude '.lgd-nfy*' ./ pi@pi-top.local:pi-top-rover/

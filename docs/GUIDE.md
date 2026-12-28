@@ -30,6 +30,7 @@ Share > Add to Home Screen makes it full screen. Ctrl+C on the Pi stops it.
 | Show or hide the path lines | **Lines** | |
 | See who's there | **Who's there?** looks once, greets anyone it knows, and shows how sure it is | |
 | Greet people by itself | **Auto greet** looks every second | |
+| Keep someone in view | **Follow face** turns the camera to follow someone it knows | |
 | Add or remove people | **Faces** | |
 | Talk | Type at the top. It is spoken and shown on the robot's screen | |
 | Turn the robot off | Tap the battery, then **Turn off**. The power button on the pi-top starts it again | |
@@ -41,8 +42,9 @@ holds it back. Afterwards pi-top's own menu comes back.
 
 The robot's battery level is at the top left. It turns yellow at 20% and red at 10%. To
 save it, the
-camera is only on while a page is open and showing, or while **Auto greet** is on. It
-goes off after 30 seconds without either, and takes a moment to wake up again.
+camera is only on while a page is open and showing, or while **Auto greet** or
+**Follow face** is on. It goes off after 30 seconds without any of these, and takes a
+moment to wake up again.
 
 The motors stop when you let go. They also stop within about a second if the
 tablet loses its connection. When it comes back, let go and press again to drive on.
@@ -97,7 +99,8 @@ has been knocked or refitted. The settings are saved on the robot.
 
 The camera gives a small nod after it moves down. That takes up the slack in the
 tilt joint, so it always ends up at the same angle. If you tighten the joint, set
-`TILT_DIP` to 0 at the top of `rover/robot.py`.
+`TILT_DIP` to 0 at the top of `rover/robot.py`. While **Follow face** is moving the
+camera it doesn't nod, so the lines can be a little off. It nods once afterwards.
 
 The ultrasonic sensor adds a coloured wall and a distance when something is
 ahead: green, then yellow under 50 cm, then red with a red frame under 25 cm. Plug
@@ -136,6 +139,22 @@ after they have been out of sight for a minute. It is off each time the program
 starts. If it mixes people up, raise `SAME_PERSON` at the top of `rover/faces.py`; if
 it misses people, lower it.
 
+With **Follow face** on, the camera turns to keep someone in view. The wheels never
+move by themselves.
+
+- It is off each time the program starts, and works with **Auto greet** on or off.
+- It follows only people you have added in **Faces**, never strangers. If it sees
+  several of them, it picks the biggest face and stays with that person until they leave.
+- When they have been out of sight for about a second and a half, the camera goes back
+  to straight ahead and waits for someone it knows.
+- You always come first. Turn the camera yourself and it waits 4 seconds before
+  following again. It leaves the camera where you pointed it until it sees someone to follow.
+- Switching it off puts the camera straight ahead, unless you were the last to turn it.
+- It keeps the camera on, which uses the battery faster. Switch it off when you have finished.
+
+If the camera swings from side to side, make `FOLLOW_PART` smaller at the top of
+`rover/robot.py`. If it is too slow to keep up, make it bigger.
+
 Face prints, one small picture of each person and the greetings are kept in the
 `data/faces` folder on the Pi. **Remove** takes someone off the robot's list.
 The robot can be fooled by a photo of someone, so don't use it as a lock.
@@ -152,6 +171,9 @@ and delete the file named on the page. Look for older files named
 python3 -m rover --dry-run
 python3 -m unittest
 ```
+
+Add someone in **Faces**, with any photo, and they walk about in the practice room. Now
+and then they leave for a while and come back, so you can try **Follow face**.
 
 To change the code and copy it to your own robot, see [AGENTS.md](../AGENTS.md).
 

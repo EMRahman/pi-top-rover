@@ -221,6 +221,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/faces/watch":
             greeter.watch(data.get("on") is True)
             return {"ok": True}
+        if self.path == "/faces/follow":
+            greeter.follow(data.get("on") is True)
+            return {"ok": True}
         return None
 
     def reply_json(self, status, data, headers=None):

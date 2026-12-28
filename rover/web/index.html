@@ -104,9 +104,14 @@ a, button, input, label { touch-action: manipulation; } /* No double-tap zoom. *
 
 /* Recognising faces */
 .tools { position: absolute; top: 8px; left: 8px; right: 8px; display: flex; justify-content: center; gap: 8px; pointer-events: none; }
-.tools button { pointer-events: auto; padding: 0 14px; background: #17181cd9; color: var(--paper); }
+.tools button { pointer-events: auto; padding: 0 12px; background: #17181cd9; color: var(--paper); white-space: normal; line-height: 1.1; }
+@media (max-width: 700px) { /* On a phone their words take two lines. */
+  .tools { gap: 6px; }
+  .tools button { padding: 0 9px; font-size: 14px; }
+  .tools .toggle::before { margin-right: 4px; }
+}
 .tools button:disabled { opacity: .6; }
-#greet[aria-pressed=true] { background: var(--paper); color: var(--ink); }
+#greet[aria-pressed=true], #followFace[aria-pressed=true] { background: var(--paper); color: var(--ink); }
 
 #shoot {
   position: absolute; left: 10px; top: 0; bottom: 0; margin: auto 0; width: 52px; height: 52px; padding: 12px;
@@ -231,6 +236,7 @@ h3 { font-size: 18px; }
   <div class="tools">
     <button class="pill" id="who" type="button">Who's there?</button>
     <button class="pill toggle" id="greet" type="button" aria-pressed="false">Auto greet</button>
+    <button class="pill toggle" id="followFace" type="button" aria-pressed="false">Follow face</button>
     <button class="pill" id="faces" type="button">Faces</button>
   </div>
   <button id="shoot" type="button" aria-label="Take a photo">
@@ -369,7 +375,7 @@ $("lock").addEventListener("submit", async event => {
 const notices = {};
 const NOTICE_ORDER = [
   "offline", "power", "drive", "press", "blocked", "distance", "battery",
-  "camera", "face", "say", "waking", "pan_tilt", "voice", "faces", "simulated",
+  "camera", "face", "follow", "say", "waking", "pan_tilt", "voice", "faces", "simulated",
 ];
 function notice(name, text) {
   notices[name] = text || "";
@@ -862,6 +868,19 @@ $("greet").addEventListener("click", async () => {
   } catch (error) { greetTouched = -1e9; flash(error.message, "face"); }
 });
 
+let followTouched = -1e9;
+function showFollowing(on) { $("followFace").setAttribute("aria-pressed", on); }
+$("followFace").addEventListener("click", async () => {
+  const on = $("followFace").getAttribute("aria-pressed") !== "true";
+  followTouched = performance.now();
+  showFollowing(on);
+  flash("", "face"); // Make room for what is wrong, if following can't work.
+  try {
+    await send("/faces/follow", { on });
+    flash(on ? "The camera will follow people it knows." : "Follow face is off.");
+  } catch (error) { followTouched = -1e9; flash(error.message, "face"); }
+});
+
 let editing = null;
 function edit(person) {
   editing = person;
@@ -1104,6 +1123,8 @@ async function follow() {
       if (state.speaking) flash(`Saying “${state.speaking}”`);
       notice("faces", problems.faces ? "Can't check for faces: " + problems.faces : state.face_warning);
       if (performance.now() - greetTouched > 1500) showGreeting(state.greeting);
+      notice("follow", problems.follow && "Can't follow anyone: " + problems.follow);
+      if (performance.now() - followTouched > 1500) showFollowing(state.following);
       notice("simulated", state.simulated && "Practice robot");
       document.body.classList.toggle("stale", frozen || !!problems.camera);
       $("drive").classList.toggle("off", !!problems.drive);

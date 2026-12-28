@@ -65,11 +65,12 @@ function key(type, code, name, more) {
   const letter = name.length === 1 && !(modifiers & 7);
   return ask("Input.dispatchKeyEvent", {
     type, code, key: name, modifiers, ...(letter && type === "keyDown" ? { text: name } : {}),
-    windowsVirtualKeyCode: { Space: 32, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 }[code]
+    windowsVirtualKeyCode: { Tab: 9, Space: 32, Escape: 27, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40 }[code]
       || (code.startsWith("Key") ? code.charCodeAt(3) : 0), ...more,
   });
 }
 const mouse = (type, at, buttons) => ask("Input.dispatchMouseEvent", { type, ...at, button: "left", buttons, clickCount: 1 });
+let finger, scripts = []; // Where the finger is, and what runs before the page's own scripts.
 const touch = (type, touchPoints) => ask("Input.dispatchTouchEvent", { type, touchPoints });
 
 const actions = {
@@ -103,9 +104,22 @@ const actions = {
     await mouse("mousePressed", at, 1);
     await mouse("mouseReleased", at, 0);
   },
-  touch: async (...at) => touch("touchStart", [await spot(...at)]),
-  slide: async (...at) => touch("touchMove", [await spot(...at)]),
+  touch: async (...at) => touch("touchStart", [finger = await spot(...at)]),
+  slide: async (...at) => touch("touchMove", [finger = await spot(...at)]),
+  async tapWithAnotherFinger(...at) { // While the first one stays down.
+    const other = { ...await spot(...at), id: 1 };
+    await touch("touchStart", [{ ...finger, id: 0 }, other]);
+    await touch("touchEnd", [other]);
+  },
   lift: () => touch("touchEnd", []),
+  size: (width, height) => width
+    ? ask("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: true })
+    : ask("Emulation.clearDeviceMetricsOverride"),
+  async runFirst(source) { // Before the page's own scripts, whenever it loads. Nothing: stop doing that.
+    await ask("Page.enable");
+    if (source) return scripts.push((await ask("Page.addScriptToEvaluateOnNewDocument", { source })).identifier);
+    for (const identifier of scripts.splice(0)) await ask("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+  },
   evaluate,
 };
 

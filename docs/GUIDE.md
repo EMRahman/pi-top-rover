@@ -133,8 +133,14 @@ starts. If it mixes people up, raise `SAME_PERSON` at the top of `rover/faces.py
 it misses people, lower it.
 
 Face prints, one small picture of each person and the greetings are kept in the
-`data/faces` folder on the Pi. **Remove** deletes them. It can be fooled by a
-photo of someone, so don't use it as a lock.
+`data/faces` folder on the Pi. **Remove** takes someone off the robot's list.
+The robot can be fooled by a photo of someone, so don't use it as a lock.
+
+If `people.json` is damaged, the robot sets it aside and starts with an empty
+list. **Faces** shows the new name. The file may still hold face prints, even
+after you use **Remove**. To delete it, open `~/pi-top-rover/data/faces` on the Pi
+and delete the file named on the page. Look for older files named
+`people-*.json` there too. Keep `people.json` for the people the robot knows now.
 
 ## Try it without the robot
 

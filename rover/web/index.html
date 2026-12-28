@@ -280,6 +280,7 @@ h3 { font-size: 18px; }
 <section id="panel" aria-label="Faces" hidden>
   <header><h2>Faces</h2><button class="pill" id="done" type="button">Done</button></header>
   <p>When the camera sees someone here, the robot says their greeting. Photos are turned into face prints on the robot and never leave it.</p>
+  <p id="faceWarning" role="status" hidden></p>
   <ul id="people"></ul>
   <form id="person">
     <h3 id="formTitle">Add someone</h3>
@@ -874,8 +875,10 @@ $("name").addEventListener("input", () => {
 });
 
 async function listPeople() {
-  const { people, error } = await (await request("/faces")).json();
-  if (error) throw Error("Recognising faces needs the camera, which isn't working.");
+  const { people, error, warning } = await (await request("/faces")).json();
+  if (error) throw Error(error);
+  $("faceWarning").textContent = warning || "";
+  $("faceWarning").hidden = !warning;
   $("people").replaceChildren(...people.map(person => {
     const row = document.createElement("li"), text = document.createElement("div");
     const image = new Image(), said = document.createElement("span");
@@ -1098,7 +1101,7 @@ async function follow() {
       notice("pan_tilt", problems.pan_tilt && "The camera can't turn: " + problems.pan_tilt);
       notice("voice", problems.voice || "");
       if (state.speaking) flash(`Saying “${state.speaking}”`);
-      notice("faces", problems.faces && "Can't check for faces: " + problems.faces);
+      notice("faces", problems.faces ? "Can't check for faces: " + problems.faces : state.face_warning);
       if (performance.now() - greetTouched > 1500) showGreeting(state.greeting);
       notice("simulated", state.simulated && "Practice robot");
       document.body.classList.toggle("stale", frozen || !!problems.camera);

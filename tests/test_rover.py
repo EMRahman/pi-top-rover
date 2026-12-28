@@ -205,6 +205,47 @@ class MotorTest(unittest.TestCase):
                 self.wait_for(lambda: "move" in self.motors.calls)
 
 
+class SpeedTest(unittest.TestCase):
+    def test_stepped_wheels(self):
+        # The two wheels can cross their 2 cm marks at different times.
+        for setting, kph, mph in ((0.2, 0.3, 0.2), (0.35, 0.5, 0.3), (0.6, 0.9, 0.6)):
+            with self.subTest(setting=setting), mock.patch("time.monotonic") as clock:
+                clock.return_value = 0
+                drive = simulator.Drive()
+                rover = Rover(drive=drive)
+                rover._apply_drive()
+                drive.right_motor._travelled = 0.009
+                rover._track()
+                rover.drive(0, 1, setting)
+                rover._apply_drive()
+                for tick in range(1, 101):
+                    clock.return_value = tick * 0.05
+                    rover._track()
+                    if tick >= 30:
+                        speed = rover.state()["speed"]
+                        self.assertAlmostEqual(speed, setting * drive.max_motor_speed, delta=0.01)
+                        self.assertEqual(round(speed * 3.6, 1), kph)
+                        self.assertEqual(round(speed * 3600 / 1609.344, 1), mph)
+                rover.drive(0, 0, setting)
+                rover._apply_drive()
+                rover._track()
+                self.assertEqual(rover.state()["speed"], 0)
+
+    def test_missing_and_faulty_wheels(self):
+        self.assertIsNone(Rover().state()["speed"])
+        drive = simulator.Drive()
+        rover = Rover(drive=drive)
+        rover._apply_drive()
+        rover._track()
+        self.assertEqual(rover.state()["speed"], 0)
+        with mock.patch.object(simulator.Motor, "distance", new_callable=mock.PropertyMock,
+                               side_effect=OSError("loose cable")), self.assertLogs("rover", "ERROR"):
+            rover._step("map", rover._track)
+            self.assertIsNone(rover.state()["speed"])
+        rover._step("map", rover._track)
+        self.assertEqual(rover.state()["speed"], 0)
+
+
 class RoverTest(unittest.TestCase):
     def setUp(self):
         self.rover = simulator.connect()
@@ -326,6 +367,21 @@ class RoverTest(unittest.TestCase):
         while time.monotonic() < end:
             self.rover.drive(x, y, speed)
             time.sleep(0.05)
+
+    def test_speed_follows_the_wheels(self):
+        self.hold(0, -1, 0.6, 1.5)
+        self.assertAlmostEqual(self.rover.state()["speed"], -0.2502, delta=0.01)
+        self.hold(1, 0, 0.6, 0.5)
+        self.assertEqual(self.rover.state()["speed"], 0)
+        self.rover.distance = mock.Mock(level=0.16)
+        self.hold(0, 1, 0.6, 0.3)
+        self.assertTrue(self.rover.state()["blocked"])
+        self.assertEqual(self.rover.state()["speed"], 0)
+        self.rover.distance.level = 1.0
+        with mock.patch.object(simulator.Motor, "distance", 0.0):
+            self.hold(0, 1, 0.6, 1.5)
+            self.assertGreater(min(self.speeds()), 0)
+            self.assertEqual(self.rover.state()["speed"], 0)
 
     def test_auto_stop(self):
         class Sensor:

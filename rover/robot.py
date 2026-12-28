@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections import deque
 from pathlib import Path
 
 from .face import Face
@@ -122,6 +123,38 @@ def clamp(value, limit):
     return max(-limit, min(limit, value))
 
 
+class WheelSpeed:
+    """Fit a straight line to the last 1.4 seconds of travel, in metres."""
+
+    def __init__(self):
+        self.samples = deque(maxlen=40)
+        self.direction = 0
+
+    def measure(self, now, left, right, forward):
+        # Start afresh on a stop, reversal or turn on the spot. Only the
+        # counters tell us how fast the robot actually moves.
+        direction = (forward > 0) - (forward < 0)
+        if direction != self.direction:
+            self.samples.clear()
+            self.direction = direction
+        if not direction:
+            return 0.0
+
+        samples = self.samples
+        samples.append((now, (left + right) / 2))
+        while now - samples[0][0] > 1.4:
+            samples.popleft()
+        if now - samples[0][0] < 0.35:
+            return 0.0  # At Slow the counter can take a quarter second to move.
+
+        # Use all the readings so a 2 cm step at either end can't swing
+        # the answer. The time between reads varies with the work on the bus.
+        mean_time = sum(t for t, _ in samples) / len(samples)
+        mean_distance = sum(d for _, d in samples) / len(samples)
+        slope = sum((t - mean_time) * (d - mean_distance) for t, d in samples)
+        return slope / sum((t - mean_time) ** 2 for t, _ in samples)
+
+
 class Rover:
     """Runs the motors and servos from one thread.
 
@@ -185,6 +218,9 @@ class Rover:
         self._pointing = False  # The mount may be turning right now, so sleep() must wait.
 
         self._wheels = None
+        self._wheel_speed = WheelSpeed()
+        self._speed = None
+        self._speed_at = 0.0
         self._pose = (0.0, 0.0, 0.0)  # metres forward, metres left, radians left
         self._trail = [(0.0, 0.0)]
         self._trail_id = int(time.time())  # Not one that a page knows from before a restart.
@@ -538,7 +574,11 @@ class Rover:
             waking = self._is_waking()
             unused = 0.0 if self._asleep or waking or self._turning_off else self._unused_for()
             start = trail_from if trail_id == self._trail_id else 0
+            speed = self._speed
+            if "drive" in problems or "map" in problems or time.monotonic() - self._speed_at > DRIVE_TIMEOUT:
+                speed = None
             result = {
+                "speed": speed,
                 "pose": [round(value, 3) for value in self._pose],
                 "look": list(self._wanted_look),
                 "limits": [PAN_LIMIT, TILT_LIMIT],
@@ -615,6 +655,9 @@ class Rover:
             with self._lock:
                 first = name not in self._problems
                 self._problems[name] = message
+                if name in ("drive", "map"):
+                    self._wheel_speed.samples.clear()
+                    self._speed = None
             if first:
                 log.exception("%s failed; retrying", name)
         else:
@@ -734,6 +777,11 @@ class Rover:
             return
         left = self._drive.left_motor.distance
         right = self._drive.right_motor.distance
+        now = time.monotonic()
+        forward = self._applied_drive[0] if self._applied_drive else 0
+        speed = self._wheel_speed.measure(now, left, right, forward)
+        with self._lock:
+            self._speed, self._speed_at = speed, now
         if self._wheels is None:
             self._wheels = (left, right)
             return

@@ -194,6 +194,16 @@ h3 { font-size: 18px; }
   background: var(--shell); color: var(--paper); font-size: 12px; line-height: 1.1; text-align: left;
 }
 #swap svg { width: 14px; height: 14px; fill: currentColor; }
+.drive .top { align-items: center; }
+#speedometer {
+  display: flex; align-items: center; justify-content: center; gap: 4px;
+  height: 44px; width: 84px; border-radius: 14px; padding: 0;
+  background: var(--ink); color: var(--paper); line-height: 1;
+}
+#reading { font-size: 26px; font-variant-numeric: tabular-nums; width: 1.65em; }
+#speedometer small { font-size: 13px; text-align: left; }
+#back { display: block; color: var(--drive); margin-top: 3px; }
+#back[hidden] { display: none; }
 .aids, .map { margin-bottom: auto; } /* Any room to spare goes above the pads. */
 .pad {
   position: relative; flex: none; width: var(--pad); height: var(--pad); border-radius: 50%;
@@ -242,6 +252,16 @@ h3 { font-size: 18px; }
    headings (above). These give them more where there is room. */
 @media (max-width: 360px) { /* The grips reach the edges of the screen. */
   .title { padding-left: 6px; }
+  .drive .top { padding-right: 6px; }
+}
+@media (max-width: 699px), (max-height: 599px) {
+  #driving svg { display: none; }
+  .drive .top .title { font-size: 15px; }
+}
+@media (orientation: portrait) and (max-height: 725px) {
+  .drive { --gap: 4px; }
+  .aids { gap: 3px; }
+  .aids .pill, .speed span { height: 40px; }
 }
 @media (max-aspect-ratio: 1/2) and (min-height: 800px) {
   :root { --gap: 14px; --title: 17px; }
@@ -259,6 +279,9 @@ h3 { font-size: 18px; }
   .map { height: 210px; }
   #swap { gap: 6px; padding: 0 10px; font-size: 14px; }
   #swap svg { width: 18px; height: 18px; }
+  #speedometer { width: 100px; }
+  #reading { font-size: 32px; }
+  #speedometer small { font-size: 15px; }
 }
 @media (min-width: 700px) and (min-height: 600px) and (orientation: landscape) {
   :root { --gap: 28px; }
@@ -268,9 +291,13 @@ h3 { font-size: 18px; }
 }
 @media (orientation: landscape) and (max-height: 390px) {
   :root { --pad: 140px; --title: 14px; }
+  .drive .top .title { font-size: 14px; }
+  #speedometer { width: 78px; }
+  #reading { font-size: 24px; }
 }
 @media (orientation: landscape) and (max-height: 345px) {
   :root { --gap: 3px; }
+  .aids .pill, .speed span { height: 36px; }
 }
 </style>
 <script>
@@ -337,7 +364,12 @@ try { if (localStorage.getItem("driving") === "left") document.documentElement.c
 </section>
 
 <section class="grip drive" aria-labelledby="driving">
-  <h2 class="title" id="driving"><svg aria-hidden="true"><use href="#wheel"/></svg>Driving</h2>
+  <div class="top">
+    <h2 class="title" id="driving"><svg aria-hidden="true"><use href="#wheel"/></svg>Driving</h2>
+    <button id="speedometer" type="button">
+      <span id="reading">—</span> <small><span id="unit">kph</span> <span id="back" hidden>back</span></small>
+    </button>
+  </div>
   <div class="aids">
   <fieldset class="speed">
     <legend class="hidden">Speed</legend>
@@ -619,6 +651,28 @@ function pad(element, { start, move, end, centre }) {
 const NUDGE = 300; // A quick tap still moves the robot for this long (ms).
 let going = null, sequence = 0, press = 0, pressedAt = 0, nudge = 0, lastSent = -1e9;
 const speed = () => +document.querySelector("[name=speed]:checked").value;
+
+let mph = false, metresPerSecond = null;
+try { mph = localStorage.getItem("speedUnit") === "mph"; } catch {}
+function showSpeed(metres) {
+  metresPerSecond = metres;
+  const unit = mph ? "mph" : "kph";
+  const factor = mph ? 3600 / 1609.344 : 3.6;
+  const value = Number.isFinite(metres) ? (Math.abs(metres) * factor).toFixed(1) : "—";
+  const back = metres < 0 && value !== "0.0";
+  const label = `Speed ${value} ${unit}${back ? " back" : ""}. Press to change the unit.`;
+  if ($("speedometer").getAttribute("aria-label") === label) return;
+  $("speedometer").setAttribute("aria-label", label);
+  $("unit").textContent = unit;
+  $("reading").textContent = value;
+  $("back").hidden = !back;
+}
+showSpeed(null);
+$("speedometer").addEventListener("click", () => {
+  mph = !mph;
+  try { localStorage.setItem("speedUnit", mph ? "mph" : "kph"); } catch {}
+  showSpeed(metresPerSecond);
+});
 
 /* Says whether it reached the robot. */
 async function sendDrive(ms = 1000) {
@@ -1260,7 +1314,7 @@ function drawMap() {
 $("reset").addEventListener("click", () => post("/reset-map", {}).catch(() => {}));
 
 async function follow() {
-  let misses = 0;
+  let misses = 0, speedTimer;
   for (;;) {
     if (document.hidden || locked) { await sleep(300); continue; }
     const used = inUse();
@@ -1268,6 +1322,9 @@ async function follow() {
     try {
       const reply = await request(`/state?trail_id=${trailId}&from=${trail.length}&objects=${objectsId}${used ? "&touched=1" : ""}`, {}, 2000);
       const state = await reply.json();
+      clearTimeout(speedTimer);
+      showSpeed(state.turning_off ? null : state.speed);
+      speedTimer = setTimeout(() => showSpeed(null), 700);
       turnedOff = state.turning_off;
       misses = 0;
       if (state.trail_id !== trailId) { trailId = state.trail_id; trail = []; }
@@ -1311,6 +1368,7 @@ async function follow() {
       $("look").classList.toggle("off", !!problems.pan_tilt);
       drawMap();
     } catch {
+      showSpeed(null);
       touched = touched || used;
       if (!locked && ++misses > 1) {
         $("sleepy").hidden = true;

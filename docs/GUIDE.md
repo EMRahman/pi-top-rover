@@ -79,8 +79,12 @@ On a keyboard, the robot also stops if you click in a text box or on a slider, o
 Ctrl, Alt or Cmd, while holding a key. Let go and press again to drive on. If your
 keyboard doesn't have the letters W, A, S and D, use the keys in the same places.
 
-The map is worked out from how far the wheels have turned, so it drifts when
-they slip. Put the robot back where it began and press Restart to start again.
+The map is worked out from how far the wheels have turned. They can slip, so the robot
+uses its gyroscope to feel how far it really turned, once it has learned which way round
+the gyroscope is: see [below](#if-a-wheel-isnt-keeping-up). Before that, or without a
+gyroscope, the map goes by the wheels alone and drifts more. It always drifts a little, so
+now and then leave the robot still for 10 seconds, which helps the gyroscope too. Then put
+it back where it began and press Restart to start again.
 
 The map also shows what the distance sensor sees. The coloured block is what is ahead
 now: green, yellow, then red. Orange squares are things it saw earlier, within 1.5 m.
@@ -101,14 +105,15 @@ They can't see a wheel slipping on its motor, so for that the robot uses the gyr
 the expansion plate, which feels it veer to one side when it should be going straight.
 
 - After each start, leave the robot still for a few seconds, then turn on the spot for
-  about 2 seconds, once. That teaches the robot which way round its gyroscope is. Until then it can't notice a slipping wheel.
+  about 2 seconds, once. That teaches the robot which way round its gyroscope is. Until then it can't notice a slipping wheel,
+  and the map can't use the gyroscope.
 - Then it needs about 10 seconds of driving straight, forwards or backwards. Short taps don't count.
 - The message goes away by itself after about 10 seconds of driving well.
 - Pushing against a wall or a chair leg, or a very slippery floor, can look the same as a loose bolt.
 - It notices when a wheel does about a third less than the other, or worse. If it complains about good
   wheels, make `WHEEL_GAP` bigger at the top of `rover/wheels.py`. If it misses a bad one, make it smaller.
 - Some expansion plates have no gyroscope. The program then prints
-  `Not working: gyroscope` when it starts, and only the counters are used.
+  `Not working: gyroscope` when it starts, and only the counters are used, for the map as well.
 
 ### Sleep
 

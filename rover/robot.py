@@ -96,6 +96,7 @@ MAX_OBJECTS = 400
 SENSOR_AHEAD = 0.10  # metres from the wheels to the sensor
 CAMERA_STALE_AFTER = 3.0
 CAMERA_RETRY = 5.0
+CAMERA_OFF_TIMEOUT = 2.0  # How long to wait, when going to sleep, for the camera to go off.
 SENSOR_RETRY = 5.0
 BATTERY_CHECK_EVERY = 10.0
 BATTERY_CHECK_ASLEEP = 60.0
@@ -181,6 +182,7 @@ class Rover:
         self._following = False  # Following a face was the last thing to turn the camera.
         self._hands_off_until = 0.0
         self._slack = False  # The tilt joint needs a nod once following ends.
+        self._pointing = False  # The mount may be turning right now, so sleep() must wait.
 
         self._wheels = None
         self._pose = (0.0, 0.0, 0.0)  # metres forward, metres left, radians left
@@ -385,21 +387,24 @@ class Rover:
                 self._sleeps += 1
                 self._end_presses()
             try:
-                self._wait_for_stop("The robot is staying awake.")
+                self._wait_until(self._wheels_stopped,
+                                 "I can't tell if the wheels have stopped. The robot is staying awake.")
+                self._wait_until(lambda: not self._pointing,
+                                 "I can't tell if the camera mount has stopped. The robot is staying awake.")
             except BusyError:
                 with self._lock:
                     self._asleep = False
                 raise
             if self.greeter:
                 self.greeter.pause(True)
-            if self.camera:
-                self.camera.rest()
             if self.distance:
                 self.distance.rest()
             if self.battery:
                 self.battery.rest(BATTERY_CHECK_ASLEEP)
             if self.voice:
                 self.voice.hush()
+            if self.camera:
+                self.camera.rest()
         log.info("Asleep")
 
     def wake(self, which):
@@ -463,7 +468,7 @@ class Rover:
             self._turning_off = True
             self._end_presses()
         try:
-            self._wait_for_stop("The robot is staying on.")
+            self._wait_until(self._wheels_stopped, "I can't tell if the wheels have stopped. The robot is staying on.")
             self.power_off()
         except Exception:
             self._power_off_failed()
@@ -473,13 +478,13 @@ class Rover:
         with self._lock:
             self._turning_off = False
 
-    def _wait_for_stop(self, otherwise):
-        """After _end_presses(), wait for the motors to say that they have stopped."""
+    def _wait_until(self, stopped, problem):
+        """Wait for the motor thread to say that something has stopped."""
         self._wake.set()
         with self._stopped:
             # wait_for releases the lock so the motor thread can finish the stop.
-            if not self._stopped.wait_for(self._wheels_stopped, STOP_TIMEOUT):
-                raise BusyError("I can't tell if the wheels have stopped. " + otherwise)
+            if not self._stopped.wait_for(stopped, STOP_TIMEOUT):
+                raise BusyError(problem)
 
     def _wheels_stopped(self):
         return self._drive is None or (self._applied_drive == STOPPED and not self._must_stop)
@@ -598,9 +603,7 @@ class Rover:
                     if self._wheels_stopped():
                         return
                     continue
-                asleep = self._asleep
-            if not asleep:
-                self._step("pan_tilt", self._apply_look)
+            self._step("pan_tilt", self._apply_look)
             self._step("map", self._track)
 
     def _step(self, name, action):
@@ -682,7 +685,19 @@ class Rover:
         if self._pan_tilt is None:
             return
         with self._lock:
+            # Checked and claimed together, so that nothing can turn once sleep() is done.
+            if self._asleep:
+                return
+            self._pointing = True
             wanted, following = self._wanted_look, self._following
+        try:
+            self._turn_mount(wanted, following)
+        finally:
+            with self._stopped:
+                self._pointing = False
+                self._stopped.notify_all()
+
+    def _turn_mount(self, wanted, following):
         now = time.monotonic()
         pan, tilt = wanted
         if following:
@@ -797,6 +812,7 @@ class CameraFeed:
         self._ready = threading.Condition()
         self._wanted_until = 0.0
         self._resting = False
+        self._on = False  # Or about to go on.
         self._image = None
         self._number = 0
         self._jpeg = (0, b"")
@@ -813,12 +829,14 @@ class CameraFeed:
             self._ready.notify_all()
 
     def rest(self):
-        """Go off now, and stay off."""
+        """Go off now, and stay off. Waits until it is off."""
         with self._ready:
             self._resting = True
             self._wanted_until = 0.0
             self._image = None
             self._ready.notify_all()
+            if not self._ready.wait_for(lambda: not self._on, CAMERA_OFF_TIMEOUT):
+                log.warning("The camera is slow to go off")
 
     def resume(self):
         """Go on again when someone next asks for a picture."""
@@ -829,6 +847,7 @@ class CameraFeed:
         while True:
             with self._ready:
                 self._ready.wait_for(self._wanted)
+                self._on = True
             try:
                 close = self._open(self._store)
             except Exception as error:
@@ -841,10 +860,11 @@ class CameraFeed:
             self._time = time.monotonic()
             stuck = False
             while self._wanted() and not stuck:
-                time.sleep(0.1)
+                with self._ready:
+                    self._ready.wait_for(lambda: not self._wanted(), 0.1)
                 stuck = time.monotonic() - self._time > CAMERA_STALE_AFTER
             if stuck:
-                self._forget("The camera stopped sending pictures. Check its USB cable.")
+                self._forget("The camera stopped sending pictures. Check its USB cable.", on=True)
                 log.error(self.problem)
             try:
                 close()
@@ -853,8 +873,9 @@ class CameraFeed:
             self._forget()  # An old picture must never look like a live one.
             log.info("Camera off")
 
-    def _forget(self, problem=None):
+    def _forget(self, problem=None, on=False):
         with self._ready:
+            self._on = on
             self._image = None
             self.problem = problem or self.problem
             self._ready.notify_all()

@@ -497,7 +497,7 @@ function showSleep(how, number) {
 }
 $("sleep").addEventListener("click", async () => {
   letGo();
-  try { await send("/sleep", {}); } catch (error) { flash(error.message, "power"); }
+  try { await send("/sleep", {}, 8000); } catch (error) { flash(error.message, "power"); }
 });
 $("wake").addEventListener("click", async () => {
   $("wake").disabled = true;

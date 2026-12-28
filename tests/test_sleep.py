@@ -17,7 +17,7 @@ from rover import robot, simulator
 from rover.face import AWAKE, OPENED, SNORES, Eyes, Face, draw
 from rover.faces import Greeter
 from rover.pin import Pin
-from rover.robot import AsleepError, CameraFeed, DistanceSensor, Gauge, Output, Rover, speak
+from rover.robot import AsleepError, BusyError, CameraFeed, DistanceSensor, Gauge, Output, Rover, speak
 from rover.server import make_server
 from tests.test_rover import FakeImage, RecordingDrive
 
@@ -222,7 +222,7 @@ class SleepTest(unittest.TestCase):
         self.rover.greeter.follow(True)
         self.wait_for(lambda: self.engine.looks > 2 and "Hi Ada" in self.said)
         self.assertEqual(self.call("POST", "/sleep", {})[0], 200)
-        self.wait_for(lambda: self.camera_log == ["on", "off"], 0.4, "the camera stayed on")
+        self.assertEqual(self.camera_log, ["on", "off"])
         time.sleep(0.1)  # For a look that had already begun.
         looks, servos = self.engine.looks, self.servos()
         state = self.state()
@@ -240,6 +240,122 @@ class SleepTest(unittest.TestCase):
         self.wait_for(lambda: self.engine.looks > looks + 2)
         self.assertEqual(self.camera_log, ["on", "off", "on"])
         self.assertNotEqual(self.rover._wanted_look, (0, 0))
+
+    def held_up(self, owner, name):
+        """Hold up a call that is just about to begin. Gives when it got there, and what lets it go."""
+        there, go, call = threading.Event(), threading.Event(), getattr(owner, name)
+        self.addCleanup(go.set)
+
+        def wait(*args):
+            there.set()
+            go.wait(5)
+            return call(*args)
+
+        patch = mock.patch.object(owner, name, wait)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return there, go
+
+    def fall_asleep(self):
+        """Begin to sleep on another thread. Gives a list that is filled once sleep() has returned."""
+        done = []
+        thread = threading.Thread(target=lambda: (self.rover.sleep(), done.append(self.servos())))
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.wait_for(self.is_asleep)
+        return done
+
+    def assert_still_once_asleep(self, there, go):
+        self.assertTrue(there.wait(2))
+        done = self.fall_asleep()
+        time.sleep(0.2)
+        self.assertEqual(done, [], "it said it was asleep while the mount could still move")
+        go.set()
+        self.wait_for(lambda: done)
+        time.sleep(0.8)  # Longer than a nod takes.
+        self.assertEqual(self.servos(), done[0])
+
+    def test_the_mount_never_turns_after_going_to_sleep(self):
+        """Even if the motor thread was just about to turn it."""
+        there, go = self.held_up(self.rover, "_point")
+        self.rover.look(30, 25)
+        self.assert_still_once_asleep(there, go)
+
+    def test_the_mount_never_nods_after_going_to_sleep(self):
+        self.rover.look(0, 20)
+        self.wait_for(lambda: self.servos()[1] < -20 and self.rover._settle_at is None)
+        self.rover.look(0, 5)  # Looking down, it nods a moment afterwards.
+        self.wait_for(lambda: self.rover._settle_at is not None)
+        self.assert_still_once_asleep(*self.held_up(self.rover, "_point"))
+
+    def test_a_look_that_has_not_begun_is_dropped(self):
+        self.wait_for(lambda: self.rover._settle_at is None)
+        servos = self.servos()
+        there, go = self.held_up(self.rover, "_apply_look")
+        self.assertTrue(there.wait(1))
+        self.rover.look(30, 25)
+        self.fall_asleep()
+        go.set()
+        time.sleep(0.3)
+        self.assertEqual(self.servos(), servos)
+        self.wake()
+        time.sleep(0.3)
+        self.assertEqual(self.servos(), servos)  # Nor does waking up turn it.
+
+    def test_stays_awake_if_the_mount_is_stuck(self):
+        self.set(STOP_TIMEOUT=0.2)
+        there, go = self.held_up(self.rover, "_point")
+        self.rover.look(30, 25)
+        self.assertTrue(there.wait(1))
+        with self.assertRaisesRegex(BusyError, "camera mount.*staying awake"):
+            self.rover.sleep()
+        self.assertEqual((self.state()["sleep"], self.sensor.log), ("awake", []))
+        go.set()
+        self.wait_for(lambda: self.servos()[0] > 30)
+        self.rover.sleep()
+        self.assertTrue(self.is_asleep())
+
+    def test_the_camera_is_off_once_it_is_asleep(self):
+        """Even if it was just about to go on."""
+        there, go = self.held_up(self.rover.camera, "_open")
+        threading.Thread(target=self.rover.camera.latest, daemon=True).start()
+        self.assertTrue(there.wait(1))
+        done = self.fall_asleep()
+        time.sleep(0.2)
+        self.assertEqual(done, [], "it said it was asleep while the camera could still go on")
+        go.set()
+        self.wait_for(lambda: done)
+        self.assertEqual(self.camera_log, ["on", "off"])
+        time.sleep(0.2)
+        self.assertEqual(self.camera_log, ["on", "off"])
+
+    def test_a_camera_that_stopped_sending_pictures_is_off_too(self):
+        self.set(CAMERA_STALE_AFTER=0.1)
+        closing, go, off = threading.Event(), threading.Event(), []
+        self.addCleanup(go.set)
+        feed = CameraFeed(lambda store: lambda: (closing.set(), go.wait(5), off.append(True)))
+        threading.Thread(target=feed.latest, daemon=True).start()
+        self.assertTrue(closing.wait(2))
+        resting = threading.Thread(target=feed.rest)
+        resting.start()
+        time.sleep(0.2)
+        self.assertTrue(resting.is_alive(), "it said it was off while it was still closing")
+        go.set()
+        resting.join(1)
+        self.assertEqual((resting.is_alive(), off), (False, [True]))
+
+    def test_a_stuck_camera_does_not_keep_it_awake(self):
+        self.set(CAMERA_OFF_TIMEOUT=0.2)
+        there, go = self.held_up(self.rover.camera, "_open")
+        threading.Thread(target=self.rover.camera.latest, daemon=True).start()
+        self.assertTrue(there.wait(1))
+        started = time.monotonic()
+        self.rover.sleep()
+        self.assertLess(time.monotonic() - started, 1)
+        self.assertTrue(self.is_asleep())
+        self.assertEqual(self.sensor.log, ["off"])
+        go.set()  # It goes off as soon as it can.
+        self.wait_for(lambda: self.camera_log == ["on", "off"])
 
     def test_a_picture_someone_is_waiting_for_ends_with_sleep(self):
         feed = CameraFeed(lambda store: lambda: None)  # On, but never sends anything.

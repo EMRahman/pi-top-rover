@@ -534,14 +534,20 @@ class MissingPartsTest(unittest.TestCase):
             distance=Gauge("distance", lambda: read(distance_now), every=0.05),
             battery=Gauge("battery", lambda: read(battery_now), every=0.05),
         )
-        time.sleep(0.1)
+
+        def wait_for(check):
+            end = time.monotonic() + 3
+            while not check(rover.state()) and time.monotonic() < end:
+                time.sleep(0.01)
+
+        wait_for(lambda state: state["distance"] is not None and state["battery"] is not None)
         self.assertNotIn("distance", rover.state()["problems"])
         self.assertNotIn("battery", rover.state()["problems"])
 
         with self.assertLogs("rover", "ERROR"):
             distance_now[0] = OSError("sensor unplugged")
             battery_now[0] = OSError("battery quiet")
-            time.sleep(0.12)
+            wait_for(lambda state: {"distance", "battery"} <= set(state["problems"]))
             state = rover.state()
             self.assertEqual(state["problems"]["distance"], "sensor unplugged")
             self.assertEqual(state["problems"]["battery"], "battery quiet")
@@ -550,7 +556,7 @@ class MissingPartsTest(unittest.TestCase):
 
         distance_now[0] = 0.6
         battery_now[0] = {"percent": 74, "charging": False}
-        time.sleep(0.12)
+        wait_for(lambda state: state["distance"] == 0.6 and (state["battery"] or {}).get("percent") == 74)
         state = rover.state()
         self.assertNotIn("distance", state["problems"])
         self.assertNotIn("battery", state["problems"])
@@ -649,6 +655,7 @@ class CameraFeedTest(unittest.TestCase):
 
     def test_only_on_while_wanted(self):
         feed = CameraFeed(self.open, idle=0.4)
+        self.addCleanup(feed.rest)
         time.sleep(0.2)
         self.assertEqual(self.log, [])  # Off until someone looks.
         self.assertFalse(feed.waking)
@@ -665,12 +672,15 @@ class CameraFeedTest(unittest.TestCase):
 
     def test_numbers(self):
         feed = CameraFeed(self.open)
+        self.addCleanup(feed.rest)
         self.assertEqual(feed.frame(0), (1, b"picture"))
         self.assertIsNone(feed.frame(1, timeout=0.01))
         self.assertEqual(feed.frame(900), (1, b"picture"))  # Server restarted.
 
     def test_faces_can_wake_it(self):
-        self.assertIsInstance(CameraFeed(self.open).latest(), FakeImage)
+        feed = CameraFeed(self.open)
+        self.addCleanup(feed.rest)
+        self.assertIsInstance(feed.latest(), FakeImage)
 
     def test_missing_camera_is_tried_again(self):
         def broken(store):
@@ -681,6 +691,7 @@ class CameraFeedTest(unittest.TestCase):
 
         with mock.patch("rover.robot.CAMERA_RETRY", 0.2), self.assertLogs("rover", "ERROR"):
             feed = CameraFeed(broken)
+            self.addCleanup(feed.rest)
             self.assertIsNone(feed.latest())
             self.assertEqual(feed.problem, "no camera")
             self.assertFalse(feed.waking)
@@ -690,6 +701,7 @@ class CameraFeedTest(unittest.TestCase):
     def test_stuck_camera_is_opened_again(self):
         with mock.patch("rover.robot.CAMERA_STALE_AFTER", 0.2), self.assertLogs("rover", "ERROR"):
             feed = CameraFeed(self.open)
+            self.addCleanup(feed.rest)
             self.assertEqual(feed.frame(0), (1, b"picture"))
             self.assertEqual(feed.frame(1), (2, b"picture"))
         self.assertEqual(self.log[:3], ["on", "off", "on"])

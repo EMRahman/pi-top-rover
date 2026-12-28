@@ -100,15 +100,19 @@ The robot checks in two ways. Counters in the motors show when a motor turns too
 They can't see a wheel slipping on its motor, so for that the robot uses the gyroscope in
 the expansion plate, which feels it veer to one side when it should be going straight.
 
-- After each start, leave the robot still for a few seconds, then turn on the spot for
-  about 2 seconds, once. That teaches the robot which way round its gyroscope is. Until then it can't notice a slipping wheel.
+- The first time, leave the robot still for a few seconds, then turn on the spot for about 3 seconds.
+  Push at least half way. That teaches the robot which way round its gyroscope is. Until then it can't notice a slipping wheel.
+- It remembers that, so after later starts it only needs to stand still for a few seconds before you drive.
+- If you fix the pi-top on another way round, turn on the spot for 3 seconds again. Until you do, it may
+  name the wrong wheel.
+- To see if it is ready, press **Adjust** and look at **Loose-wheel check**.
 - Then it needs about 10 seconds of driving straight, forwards or backwards. Short taps don't count.
 - The message goes away by itself after about 10 seconds of driving well.
 - Pushing against a wall or a chair leg, or a very slippery floor, can look the same as a loose bolt.
 - It notices when a wheel does about a third less than the other, or worse. If it complains about good
   wheels, make `WHEEL_GAP` bigger at the top of `rover/wheels.py`. If it misses a bad one, make it smaller.
 - Some expansion plates have no gyroscope. The program then prints
-  `Not working: gyroscope` when it starts, and only the counters are used.
+  `Not working: gyroscope` when it starts, **Adjust** says so too, and only the counters are used.
 
 ### Sleep
 
@@ -177,7 +181,8 @@ camera it doesn't nod, so the lines can be a little off. It nods once afterwards
 The ultrasonic sensor adds a coloured wall and a distance when something is
 ahead: green, then yellow under 50 cm, then red with a red frame under 25 cm. Plug
 it into **D3**, or change `DISTANCE_PORT` at the top of `rover/robot.py`. Ports A1 and A3
-need expansion plate firmware 22 or newer. **Adjust** shows the live reading.
+need expansion plate firmware 22 or newer. **Adjust** shows the live reading,
+and whether the robot is ready to notice a loose wheel.
 
 **The sensor looks forward, so it cannot see stairs going down.** It can also miss
 soft, thin or slanted things. Near stairs, go slowly and stay close enough to

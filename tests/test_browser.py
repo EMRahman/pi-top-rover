@@ -159,6 +159,27 @@ class BrowserTest(unittest.TestCase):
         self.release(S)
         self.assert_stops()
 
+    def test_adjust_says_how_the_wheel_check_stands(self):
+        def says(words):
+            self.wait_for(lambda: self.page("document.getElementById('slipCheck').innerText")
+                          == "Loose-wheel check: " + words, message=words)
+
+        self.page("document.getElementById('adjust').hidden = false")
+        says("leave the robot still for a few seconds")
+        says("turn on the spot for 3 seconds to finish")
+        self.press(D)  # At Slow, which the page starts with.
+        time.sleep(3)
+        self.release(D)
+        self.assert_stops()
+        says("ready")
+        self.rover._gyro_failed = True
+        gyro, self.rover._gyro = self.rover._gyro, mock.Mock(side_effect=OSError("loose cable"))
+        says("the gyroscope isn't working")
+        self.rover._gyro = gyro
+        says("ready")
+        self.rover._gyro = None
+        says("no gyroscope, so it can't notice a wheel slipping")
+
     def test_speedometer(self):
         def reading():
             return self.page("document.getElementById('speedometer').innerText.replace(/\\s+/g, ' ')")

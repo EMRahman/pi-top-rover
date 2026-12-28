@@ -344,6 +344,7 @@ try { if (localStorage.getItem("driving") === "left") document.documentElement.c
     <label>Lens height <input type="range" id="height" min="0.03" max="0.5" step="0.005"><output></output></label>
     <label>Robot width <input type="range" id="width" min="0.1" max="0.5" step="0.005"><output></output></label>
     <p id="sensor"></p>
+    <p id="slipCheck"></p>
   </section>
   <p id="notice" role="status">Connecting to the robot…</p>
 </main>
@@ -1374,6 +1375,13 @@ async function follow() {
         : state.distance_seen ? "nothing seen"
         : "nothing seen yet"
       );
+      $("slipCheck").textContent = state.slip_check ? "Loose-wheel check: " + {
+        ready: "ready",
+        still: "leave the robot still for a few seconds",
+        turn: "turn on the spot for 3 seconds to finish",
+        none: "no gyroscope, so it can't notice a wheel slipping",
+        failed: "the gyroscope isn't working",
+      }[state.slip_check] : "";
       notice("distance", problems.distance && "The distance sensor isn't working: " + problems.distance);
       notice("drive", problems.drive && "The wheels aren't working. Let go, then press again.");
       notice("wheel", state.bad_wheel && `The ${state.bad_wheel} wheel isn't keeping up. Stop and check it for a loose bolt or something stuck.`);

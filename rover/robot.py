@@ -20,7 +20,7 @@ from pathlib import Path
 from .face import Face
 from .faces import DATA, Greeter
 from .storage import save_file
-from .wheels import WheelCheck
+from .wheels import WheelCheck, alike
 
 log = logging.getLogger("rover")
 
@@ -118,6 +118,9 @@ GUIDE = {
 GUIDE_LIMITS = {"height": (0.03, 0.5), "tilt": (-30, 30), "width": (0.1, 0.5)}
 GUIDE_FILE = DATA / "guide.json"
 
+GYRO_FILE = DATA / "gyro.json"  # Which way round the gyroscope is, learned while driving.
+GYRO_MOVED = 0.99  # Save that again once it differs by about 8 degrees: this is the cosine.
+
 # The pi-top camera's lens at 640 x 480, as measured by pi-top for their SDK:
 # focal lengths, centre, then the five distortion numbers OpenCV uses.
 LENS = [480.756, 478.978, 327.488, 242.536, -0.379979, 0.137423, 0.003452, -0.001708, 0.082091]
@@ -170,7 +173,8 @@ class Rover:
 
     def __init__(self, drive=None, pan_tilt=None, camera=None, voice=None,
                  screen=None, battery=None, greeter=None, distance=None, gyro=None,
-                 problems=None, simulated=False, lens=LENS, guide_file=GUIDE_FILE):
+                 problems=None, simulated=False, lens=LENS, guide_file=GUIDE_FILE,
+                 gyro_file=GYRO_FILE):
         self._drive = drive
         self._pan_tilt = pan_tilt
         self.camera = camera
@@ -227,7 +231,10 @@ class Rover:
         self._wheel_speed = WheelSpeed()
         self._speed = None
         self._speed_at = 0.0
-        self._wheel_check = WheelCheck(drive.wheel_separation) if drive else None
+        self._gyro_file = Path(gyro_file)
+        self._gyro_save = threading.Lock()
+        self._saved_up = self._load_up() if gyro else None
+        self._wheel_check = WheelCheck(drive.wheel_separation, self._saved_up) if drive else None
         self._gyro = gyro  # Gives how fast the robot is turning: x, y and z, in degrees per second.
         self._gyro_at = 0.0
         self._gyro_failed = False
@@ -605,6 +612,34 @@ class Rover:
                 log.exception("Could not save the lines")
                 raise BusyError("I couldn't save the lines. Try adjusting them again.")
 
+    def _load_up(self):
+        """Which way is up for the gyroscope, if an earlier start learned it."""
+        try:
+            up = [float(part) for part in json.loads(self._gyro_file.read_text())["up"]]
+            if len(up) == 3 and 0.9 < math.hypot(*up) < 1.1:
+                return up
+        except FileNotFoundError:
+            return None
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            pass
+        log.warning("Ignoring %s, which is damaged. Turning on the spot makes a new one", self._gyro_file)
+        return None
+
+    def _save_up(self):
+        with self._gyro_save:
+            try:
+                save_file(self._gyro_file, json.dumps({"up": self._wheel_check.up}).encode())
+            except OSError:
+                log.exception("Could not save which way round the gyroscope is")
+
+    def _slip_check(self):
+        """Can it notice a slipping wheel? "ready", or what is missing."""
+        if self._wheel_check is None:
+            return None
+        if self._gyro is None:
+            return "none"
+        return "failed" if self._gyro_failed else self._wheel_check.needs or "ready"
+
     def state(self, trail_id=0, trail_from=0, objects_id=0):
         with self._lock:
             problems = dict(self._problems)
@@ -617,6 +652,7 @@ class Rover:
             result = {
                 "speed": speed,
                 "bad_wheel": self._wheel_check.fault if self._wheel_check else None,
+                "slip_check": self._slip_check(),
                 "pose": [round(value, 3) for value in self._pose],
                 "look": list(self._wanted_look),
                 "limits": [PAN_LIMIT, TILT_LIMIT],
@@ -883,7 +919,12 @@ class Rover:
         if fault and fault != before:
             log.warning("The %s wheel isn't keeping up. Check it for a loose bolt or something stuck", fault)
         elif before and not fault:
-            log.info("Both wheels are keeping up again")
+            log.info("No longer warning about the %s wheel", before)
+        up = self._wheel_check.up
+        if up and (self._saved_up is None or alike(up, self._saved_up) < GYRO_MOVED):
+            self._saved_up = up
+            # Not in this thread: a slow memory card must never hold up a stop.
+            threading.Thread(target=self._save_up, name="save gyroscope", daemon=True).start()
 
     def _wheel_speeds(self):
         """The speeds asked of the left and right wheel, worked out as pi-top's library does."""

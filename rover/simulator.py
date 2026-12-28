@@ -264,7 +264,7 @@ def connect():
                   voice=Output("voice", pretend_to_speak),
                   battery=Gauge("battery", lambda: {"percent": 76, "charging": False}, 10),
                   lens=[FOCAL, FOCAL, WIDTH / 2, HEIGHT / 2, 0, 0, 0, 0, 0],
-                  guide_file=guide_file, simulated=True)
+                  guide_file=guide_file, gyro_file=Path(folder.name) / "gyro.json", simulated=True)
     camera.rover = rover
     rover.practice_folder = folder
     rover.power_off = lambda: print("A real robot would turn off now.", flush=True)

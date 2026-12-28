@@ -94,6 +94,7 @@ class SleepTest(unittest.TestCase):
         self.pin = Pin(Path(folder.name) / "pin.json")
         self.server = make_server(self.rover, self.pin, "127.0.0.1", 0)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.rover.camera.rest)
         self.addCleanup(self.rover.close)
         self.addCleanup(self.rover.greeter.watch, False)
         self.addCleanup(self.rover.greeter.follow, False)

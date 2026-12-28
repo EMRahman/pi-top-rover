@@ -141,6 +141,48 @@ class BrowserTest(unittest.TestCase):
         self.wait_for(lambda: self.page("document.getElementById('faceStatus').textContent")
                       == "Face recognition couldn't start.")
 
+    def test_speedometer(self):
+        def reading():
+            return self.page("document.getElementById('speedometer').innerText.replace(/\\s+/g, ' ')")
+
+        def tap():
+            self.browser("touch", "#speedometer")
+            self.browser("lift")
+
+        self.wait_for(lambda: reading() == "0.0 kph")
+        self.press(W)
+        self.wait_for(lambda: reading() == "0.3 kph")
+        tap()
+        self.wait_for(lambda: reading() == "0.2 mph")
+        self.release(W)
+        self.wait_for(lambda: reading() == "0.0 mph", 0.5)
+        self.reload()
+        self.assertEqual(reading(), "0.0 mph")
+        self.browser("click", "[name=speed][value='0.6']")
+        self.press(S)
+        self.wait_for(lambda: reading() == "0.6 mph back")
+        self.release(S)
+        self.wait_for(lambda: reading() == "0.0 mph")
+        self.page("""{
+            const send = window.fetch;
+            window.fetch = (path, options) => path.startsWith("/state")
+                ? Promise.reject(new Error("offline")) : send(path, options);
+        }""")
+        self.wait_for(lambda: reading() == "— mph")
+
+    def test_speed_rounding(self):
+        self.page("""{
+            const send = window.fetch;
+            window.fetch = (path, options) => path.startsWith("/state")
+                ? new Promise(() => {}) : send(path, options);
+        }""")
+        time.sleep(0.3)
+        for factor, unit in ((3.6, "kph"), (3600 / 1609.344, "mph")):
+            for value, expected in ((0.249, "0.2"), (0.251, "0.3"), (1.049, "1.0"), (1.051, "1.1")):
+                self.page("showSpeed({})".format(value / factor))
+                self.assertEqual(self.page("document.getElementById('speedometer').innerText.split(/\\s+/)"), [expected, unit])
+            self.browser("click", "#speedometer")
+
     def test_press_and_release(self):
         self.press(W)
         self.assert_drives()
@@ -926,6 +968,8 @@ class BrowserTest(unittest.TestCase):
         self.reload()
         self.assertEqual(self.page("(() => { try { return !localStorage; } catch { return 'blocked'; } })()"), "blocked")
         self.assertEqual(self.driving_side(), "right")
+        self.browser("click", "#speedometer")
+        self.wait_for(lambda: self.page("document.getElementById('speedometer').innerText.split(/\\s+/)") == ["0.0", "mph"])
         self.swap()
         self.assertEqual(self.driving_side(), "left")
         self.assertEqual(self.page("wrong"), [])
@@ -1007,7 +1051,7 @@ class BrowserTest(unittest.TestCase):
         self.assertEqual(self.driving_side(), "left")
 
     def test_tab_follows_the_screen(self):
-        driving, camera = ["speed", "showLines", "openAdjust", "autoStop"], ["swap", "reset"]
+        driving, camera = ["speedometer", "speed", "showLines", "openAdjust", "autoStop"], ["swap", "reset"]
         for order in (camera + driving, driving + camera):
             self.page("document.getElementById('shoot').focus()")
             seen = []
@@ -1038,7 +1082,7 @@ class BrowserTest(unittest.TestCase):
                         };
                         const view = document.querySelector(".view").getBoundingClientRect();
                         return {
-                            grips: ["#driving", ".speed", "#showLines", "#openAdjust", "#autoStop", "#drive"].map(box),
+                            grips: ["#driving", "#speedometer", ".speed", "#showLines", "#openAdjust", "#autoStop", "#drive"].map(box),
                             camera: ["#turning", "#swap", ".map", "#look"].map(box),
                             lift: box("#lift"), shoot: box("#shoot"), view: box(".view"),
                             picture: Math.min(view.width, view.height * 4 / 3),

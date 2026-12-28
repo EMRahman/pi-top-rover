@@ -23,6 +23,7 @@ or home screen icon, add it again to see the new robot icon). Ctrl+C on the Pi s
 | To do this | Touch | Keyboard |
 | --- | --- | --- |
 | Drive | Driving pad (a wheel in the middle): tap or hold an arrow, or slide any way | W A S D |
+| See how fast you're going | The number by **Driving** shows your speed. Tap it to swap between kph and mph. **Back** means you're going backwards | |
 | Stop at once | Let go | Space or Escape, or let go |
 | Turn the camera | Camera pad (a camera in the middle), or swipe on the picture | Arrow keys |
 | See the camera's angle | Scales on the picture: sideways along the bottom, up and down at the edge next to the **Camera** section. The ends show how far it can go | |

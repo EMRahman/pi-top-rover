@@ -18,6 +18,7 @@ from pathlib import Path
 
 from .face import Face
 from .faces import DATA, Greeter
+from .storage import save_file
 
 log = logging.getLogger("rover")
 
@@ -119,6 +120,7 @@ class Rover:
         self.distance = distance
         self._lens = lens
         self._guide_file = Path(guide_file)
+        self._guide_save = threading.Lock()
         self._guide = self._load_guide()
         self.simulated = simulated
         self.power_off = None  # What turns the Pi off, if anything can.
@@ -310,8 +312,16 @@ class Rover:
             guide[key] = max(low, min(high, changes[key]))
         with self._lock:
             self._guide = guide
-            self._guide_file.parent.mkdir(parents=True, exist_ok=True)
-            self._guide_file.write_text(json.dumps(guide))
+        with self._guide_save:
+            # Another request may have overtaken this one while we waited.
+            with self._lock:
+                if self._guide is not guide:
+                    return
+            try:
+                save_file(self._guide_file, json.dumps(guide).encode())
+            except OSError:
+                log.exception("Could not save the lines")
+                raise BusyError("I couldn't save the lines. Try adjusting them again.")
 
     def state(self, trail_id=0, trail_from=0, objects_id=0):
         with self._lock:
@@ -339,6 +349,7 @@ class Rover:
                 "turning_off": self._turning_off,
                 "guide": dict(self._guide, lens=self._lens, turn=self._turn_radius()),
                 "greeting": bool(self.greeter and self.greeter.watching),
+                "face_warning": self.greeter.warning if self.greeter else None,
                 "waking": bool(self.camera and self.camera.waking),
                 "problems": problems,
                 "simulated": self.simulated,

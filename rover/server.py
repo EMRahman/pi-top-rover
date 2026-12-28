@@ -120,8 +120,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(204, b"", None)
             else:
                 self.reply(200, picture[1], camera.content_type, {"X-Frame": str(picture[0])})
-        elif url.path == "/faces" and self.rover.greeter:
-            self.reply_json(200, {"people": self.rover.greeter.people()})
+        elif url.path == "/faces":
+            greeter = self.rover.greeter
+            if not greeter:
+                return self.reply_json(503, {"error": "Face recognition couldn't start."})
+            answer = {"people": greeter.people()}
+            if greeter.warning:
+                answer["warning"] = greeter.warning
+            self.reply_json(200, answer)
         elif url.path == "/faces/photo" and self.rover.greeter:
             photo = self.rover.greeter.thumbnail(query.get("id", [""])[0])
             if photo is None:
@@ -197,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
     def change_faces(self, data):
         greeter = self.rover.greeter
         if greeter is None:
-            raise ValueError("Recognising faces needs the camera, which isn't working")
+            raise ValueError("Face recognition couldn't start.")
         if self.path == "/faces":
             try:
                 photo = base64.b64decode(data.get("photo") or "", validate=True)

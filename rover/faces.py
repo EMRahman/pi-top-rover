@@ -8,11 +8,14 @@ the data/faces folder. Nothing is sent to the internet.
 import io
 import json
 import logging
+import math
 import os
 import threading
 import time
 import uuid
 from pathlib import Path
+
+from .storage import save_file
 
 # Everything the robot saves goes here. Git ignores it, to keep people's faces private.
 DATA = Path(__file__).resolve().parent.parent / "data"
@@ -95,6 +98,25 @@ class FaceEngine:
         return self._print(pixels, faces[0]), buffer.getvalue()
 
 
+def valid_people(people):
+    if not isinstance(people, dict):
+        return False
+    for key, person in people.items():
+        if not key or "/" in key or "\x00" in key or not isinstance(person, dict):
+            return False
+        if not isinstance(person.get("name"), str) or not isinstance(person.get("greeting"), str):
+            return False
+        prints = person.get("prints")
+        if not isinstance(prints, list) or not prints:
+            return False
+        for face in prints:
+            if not isinstance(face, list) or not face:
+                return False
+            if not all(type(n) in (float, int) and math.isfinite(n) for n in face):
+                return False
+    return True
+
+
 class Greeter:
     """Remembers people, and greets them when the camera sees them."""
 
@@ -113,6 +135,8 @@ class Greeter:
         self._last_seen = {}
         self._watching = threading.Event()
         self.problem = None
+        self.warning = None
+        self._can_save = True
         self._load()
         threading.Thread(target=self._watch, name="faces", daemon=True).start()
 
@@ -123,14 +147,45 @@ class Greeter:
         return self._folder / "people.json"
 
     def _load(self):
-        if self._file.exists():
-            self._people = json.loads(self._file.read_text())
+        try:
+            people = json.loads(self._file.read_text())
+            if valid_people(people):
+                self._people = people
+                return
+        except FileNotFoundError:
+            return
+        except (ValueError, OverflowError, RecursionError):
+            pass
+        except OSError:
+            self._cannot_save("I couldn't read people.json.")
+            return
 
-    def _store(self):
-        # Write a new file, then swap it in: pulling the plug can't spoil it.
-        fresh = self._file.with_suffix(".new")
-        fresh.write_text(json.dumps(self._people))
-        os.replace(str(fresh), str(self._file))
+        try:
+            self._file.chmod(0o600)
+            # A hard link keeps the same file and cannot replace an earlier copy.
+            while True:
+                backup = self._folder / ("people-" + uuid.uuid4().hex + ".json")
+                try:
+                    os.link(self._file, backup)
+                    break
+                except FileExistsError:
+                    continue
+            self._file.unlink()
+        except OSError:
+            self._cannot_save("people.json is damaged and I couldn't move it aside.")
+            return
+        self.warning = ("people.json was damaged. I kept it as data/faces/{}. "
+                        "I don't know anyone yet. You can add people again.").format(backup.name)
+        log.warning(self.warning)
+
+    def _cannot_save(self, message):
+        self._can_save = False
+        self.warning = message + " I can't save people until this is fixed."
+        log.warning(self.warning)
+
+    def _store(self, people):
+        save_file(self._file, json.dumps(people).encode())
+        self._people = people
 
     def people(self):
         with self._lock:
@@ -146,6 +201,8 @@ class Greeter:
 
     def save(self, key, name, greeting, photo=None):
         """Add someone, or change them if key is known. Returns their key."""
+        if not self._can_save:
+            raise FaceError(self.warning)
         if not name:
             raise FaceError("Type a name first")
         greeting = greeting or "Hello, {}!".format(name)
@@ -166,19 +223,26 @@ class Greeter:
             key = key or uuid.uuid4().hex
             person = self._people.get(key, {"prints": []})
             prints = person["prints"] + ([learned[0]] if learned else [])
-            self._folder.mkdir(parents=True, exist_ok=True)
-            if learned and not person["prints"]:
-                (self._folder / (key + ".jpg")).write_bytes(learned[1])
-            self._people[key] = {"name": name, "greeting": greeting, "prints": prints}
-            self._store()
+            updated = {"name": name, "greeting": greeting, "prints": prints}
+            try:
+                if learned and not person["prints"]:
+                    save_file(self._folder / (key + ".jpg"), learned[1])
+                self._store({**self._people, key: updated})
+            except OSError:
+                raise FaceError("I couldn't save this person. Try again.")
         return key
 
     def remove(self, key):
         with self._lock:
-            if self._people.pop(key, None) is None:
+            if key not in self._people:
                 return
+            remaining = self._people.copy()
+            del remaining[key]
+            try:
+                self._store(remaining)
+            except OSError:
+                raise FaceError("I couldn't remove this person. Try again.")
             self._last_seen.pop(key, None)
-            self._store()
             path = self._folder / (key + ".jpg")
             if path.exists():
                 path.unlink()

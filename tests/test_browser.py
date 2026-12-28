@@ -126,6 +126,19 @@ class BrowserTest(unittest.TestCase):
 
     # --- Ordinary driving ---------------------------------------------------
 
+    def test_faces_shows_file_warning_and_startup_error(self):
+        warning = "people.json was damaged. I kept it as data/faces/people-old.json."
+        self.rover.greeter.warning = warning
+        self.wait_for(lambda: self.page("document.getElementById('notice').textContent") == warning)
+        self.page("document.getElementById('faces').click()")
+        self.wait_for(lambda: self.page("document.getElementById('faceWarning').textContent") == warning)
+        self.assertFalse(self.page("document.getElementById('faceWarning').hidden"))
+        self.page("document.getElementById('done').click()")
+        self.rover.greeter = None
+        self.page("document.getElementById('faces').click()")
+        self.wait_for(lambda: self.page("document.getElementById('faceStatus').textContent")
+                      == "Face recognition couldn't start.")
+
     def test_press_and_release(self):
         self.press(W)
         self.assert_drives()

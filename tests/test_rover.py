@@ -5,6 +5,7 @@ import http.client
 import importlib.util
 import json
 import math
+import stat
 import sys
 import tempfile
 import threading
@@ -19,6 +20,19 @@ from rover.faces import FaceError, Greeter
 from rover.pin import WRONG_TRIES, Pin
 from rover.robot import DRIVE_TIMEOUT, GUIDE, PAN_LIMIT, SERVO_SCALE, STOPPED, BusyError, CameraFeed, Gauge, Rover, power_off
 from rover.server import is_home_address, main, make_server
+
+
+def during_write(change):
+    """Let a test delay or interrupt the write to a real temporary file."""
+    create = tempfile.NamedTemporaryFile
+
+    def open_file(*args, **kwargs):
+        file = create(*args, **kwargs)
+        write = file.write
+        file.write = lambda contents: change(write, contents)
+        return file
+
+    return mock.patch.object(tempfile, "NamedTemporaryFile", open_file)
 
 
 class RecordingDrive(simulator.Drive):
@@ -53,7 +67,9 @@ class RecordingDrive(simulator.Drive):
 class MotorTest(unittest.TestCase):
     def setUp(self):
         self.motors = RecordingDrive()
-        self.rover = Rover(drive=self.motors)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.rover = Rover(drive=self.motors, guide_file=Path(folder.name) / "guide.json")
         self.rover.start()
         self.addCleanup(self.rover.close)
         self.addCleanup(self.motors.can_stop.set)
@@ -66,6 +82,36 @@ class MotorTest(unittest.TestCase):
         while not check() and time.monotonic() < end:
             time.sleep(0.01)
         self.assertTrue(check(), self.motors.calls)
+
+    def test_stop_and_new_settings_during_slow_save(self):
+        started, release = threading.Event(), threading.Event()
+
+        def slow_write(write, contents):
+            if not started.is_set():
+                started.set()
+                release.wait(2)
+            return write(contents)
+
+        newer = dict(GUIDE, tilt=12)
+        first = threading.Thread(target=self.rover.set_guide, kwargs=GUIDE)
+        second = threading.Thread(target=self.rover.set_guide, kwargs=newer)
+        self.rover.drive(0, 1, 0.2)
+        self.wait_for(lambda: "move" in self.motors.calls)
+        with during_write(slow_write):
+            first.start()
+            try:
+                self.assertTrue(started.wait(1))
+                second.start()
+                self.rover.drive(0, 0, 0.2)
+                self.wait_for(lambda: "stopped" in self.motors.calls)
+                self.assertTrue(first.is_alive(), "Stop waited for the save")
+                self.wait_for(lambda: self.rover._guide == newer)
+            finally:
+                release.set()
+                first.join()
+                if second.ident:
+                    second.join()
+        self.assertEqual(json.loads(self.rover._guide_file.read_text()), newer)
 
     def test_failed_move_ends_the_press_and_retries_stop_first(self):
         self.motors.fail_move = True
@@ -779,6 +825,32 @@ class WebTest(unittest.TestCase):
         self.assertEqual({key: guide[key] for key in settings}, settings)
         self.assertEqual(self.call("POST", "/guide", '{"height": 1}')[0], 400)
 
+    def test_failed_guide_save_keeps_old_file_and_tells_page(self):
+        path = self.rover._guide_file
+        old = path.read_bytes()
+
+        def broken_write(write, contents):
+            write(contents[:5])
+            raise OSError("disk full")
+
+        with during_write(broken_write), self.assertLogs("rover", "ERROR"):
+            status, body = self.call("POST", "/guide", json.dumps(dict(GUIDE, tilt=10)))
+        self.assertGreaterEqual(status, 400)
+        self.assertIn("save", json.loads(body)["error"])
+        self.assertEqual(path.read_bytes(), old)
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_damaged_people_notice_on_page(self):
+        folder = Path(self.rover.practice_folder.name)
+        (folder / "people.json").write_text("{")
+        with self.assertLogs("faces", "WARNING"):
+            self.rover.greeter = Greeter(lambda: None, self.rover.greet, folder=folder)
+        answer = json.loads(self.call("GET", "/faces")[1])
+        self.assertEqual(answer["people"], [])
+        self.assertIn("damaged", answer["warning"])
+        self.assertNotIn("camera", answer["warning"])
+        self.assertEqual(json.loads(self.call("GET", "/state")[1])["face_warning"], answer["warning"])
+
     def test_auto_stop_switch(self):
         for on in (False, True):
             self.assertEqual(self.call("POST", "/auto-stop", json.dumps({"on": on}))[0], 200)
@@ -924,6 +996,30 @@ class GreeterTest(unittest.TestCase):
         self.greeter.save(key, "Ada", "Welcome back", b"b")
         self.assertEqual(self.make().people(),
                          [{"id": key, "name": "Ada", "greeting": "Welcome back", "photos": 2}])
+
+    def test_damaged_people_are_kept_and_new_people_can_be_saved(self):
+        folder = Path(self.folder.name)
+        path = folder / "people.json"
+        backups = {}
+        for contents in (b'{"private":', b"[]", b'{"private": {}}',
+                         b'{"private": {"name":"A","greeting":"Hi","prints":[["bad"]]}}'):
+            with self.subTest(contents=contents):
+                path.write_bytes(contents)
+                path.chmod(0o644)
+                with self.assertLogs("faces", "WARNING") as logs:
+                    greeter = self.make()
+                self.assertNotIn("private", str(logs.output))
+                self.assertEqual(greeter.people(), [])
+                self.assertFalse(path.exists())
+                backup, = set(folder.glob("people-*.json")) - backups.keys()
+                self.assertIn(backup.name, str(logs.output))
+                backups[backup] = contents
+                key = greeter.save("", "Ada", "", b"a")
+                self.assertEqual(self.make().people(), greeter.people())
+                for file in (path, folder / (key + ".jpg"), *backups):
+                    self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o600)
+                for file, original in backups.items():
+                    self.assertEqual(file.read_bytes(), original)
 
     def test_bad_photo_adds_nobody(self):
         with self.assertRaises(FaceError):

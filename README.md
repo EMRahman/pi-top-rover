@@ -60,6 +60,11 @@ tablet loses its connection.
 The map is worked out from how far the wheels have turned, so it drifts when
 they slip. Put the robot back where it began and press Restart to start again.
 
+The map also shows what the distance sensor sees. The coloured block is what is ahead
+now: green, yellow, then red. Orange squares are things it saw earlier, within 1.5 m.
+They are rubbed out if it later sees straight through that spot. They are estimates: the
+sensor can't tell how wide something is, and they drift with the map.
+
 ## Start when the Pi starts
 
 This is optional. It expects the project in `~/pi-top-rover`. On the Pi, stop the

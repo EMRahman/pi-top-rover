@@ -112,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(200, PAGE.read_bytes(), "text/html; charset=utf-8")
         elif url.path == "/state":
             self.rover.used()
-            self.reply_json(200, self.rover.state(whole("trail_id"), whole("from")))
+            self.reply_json(200, self.rover.state(whole("trail_id"), whole("from"), whole("objects")))
         elif url.path == "/frame":
             camera = self.rover.camera
             picture = camera.frame(whole("after")) if camera else None

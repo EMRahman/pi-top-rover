@@ -66,6 +66,13 @@ READ_TIME = 4.0  # Seconds to show typed words on the little screen, at least.
 TICK = 0.05
 STOPPED = (0.0, 0.0)
 MAX_TRAIL = 4000
+
+# Things the distance sensor has seen, kept on the map as squares of this size.
+OBJECT_SIZE = 0.1  # metres
+OBJECT_RANGE = 1.5  # Further away than this, where it is would be a guess.
+OBJECT_SIGHTINGS = 3  # Ignore anything seen fewer times than this.
+MAX_OBJECTS = 400
+SENSOR_AHEAD = 0.10  # metres from the wheels to the sensor
 CAMERA_STALE_AFTER = 3.0
 CAMERA_RETRY = 5.0
 BATTERY_CHECK_EVERY = 10.0
@@ -137,7 +144,10 @@ class Rover:
         self._wheels = None
         self._pose = (0.0, 0.0, 0.0)  # metres forward, metres left, radians left
         self._trail = [(0.0, 0.0)]
-        self._trail_id = 1
+        self._trail_id = int(time.time())  # Not one that a page knows from before a restart.
+        self._objects = {}  # Square on the map: [metres forward, metres left, sightings]
+        self._objects_id = self._trail_id
+        self._quiet_since = None  # When the sensor stopped seeing anything.
 
         self._thread = threading.Thread(target=self._run, name="rover", daemon=True)
 
@@ -223,6 +233,8 @@ class Rover:
             self._pose = (0.0, 0.0, 0.0)
             self._trail = [(0.0, 0.0)]
             self._trail_id += 1
+            self._objects = {}
+            self._objects_id += 1
 
     def _load_guide(self):
         try:
@@ -244,7 +256,7 @@ class Rover:
             self._guide_file.parent.mkdir(parents=True, exist_ok=True)
             self._guide_file.write_text(json.dumps(guide))
 
-    def state(self, trail_id=0, trail_from=0):
+    def state(self, trail_id=0, trail_from=0, objects_id=0):
         problems = dict(self._problems)
         for name in ("camera", "voice", "screen"):
             part = getattr(self, name)
@@ -261,6 +273,10 @@ class Rover:
                 "trail_id": self._trail_id,
                 "trail_from": start,
                 "trail": self._trail[start:],
+                "objects_id": self._objects_id,
+                "objects": None if objects_id == self._objects_id else [
+                    [round(x, 2), round(y, 2)] for x, y, seen in self._objects.values()
+                    if seen >= OBJECT_SIGHTINGS],
                 "speaking": self.voice.current if self.voice else None,
                 "battery": self.battery.level if self.battery else None,
                 "distance": self.distance.level if self.distance else None,
@@ -398,6 +414,43 @@ class Rover:
                 if len(self._trail) > MAX_TRAIL:
                     self._trail = self._trail[::2]
                     self._trail_id += 1
+            if abs(turned) < 0.05:  # The sensor lags too much in a fast turn.
+                self._map_objects()
+
+    def _map_objects(self):
+        """Mark what the sensor sees on the map, and rub out what has gone."""
+        distance = self.distance.level if self.distance else None
+        if distance is not None:
+            self._quiet_since = None
+            clear = distance - 0.15  # Everything nearer than this must be empty.
+        elif not self._objects:
+            return
+        else:
+            # Nothing seen. Wait a moment, as one missed echo looks the same.
+            now = time.monotonic()
+            self._quiet_since = self._quiet_since or now
+            if now - self._quiet_since < 1:
+                return
+            clear = OBJECT_RANGE
+        x, y, heading = self._pose
+        cos, sin = math.cos(heading), math.sin(heading)
+        for key, (there_x, there_y, seen) in list(self._objects.items()):
+            ahead = (there_x - x) * cos + (there_y - y) * sin - SENSOR_AHEAD
+            aside = abs((there_y - y) * cos - (there_x - x) * sin)
+            if 0 < ahead < clear and aside < 0.08:
+                del self._objects[key]
+                self._objects_id += seen >= OBJECT_SIGHTINGS
+        if distance is None or distance > OBJECT_RANGE:
+            return
+        there_x = x + (SENSOR_AHEAD + distance) * cos
+        there_y = y + (SENSOR_AHEAD + distance) * sin
+        key = (round(there_x / OBJECT_SIZE), round(there_y / OBJECT_SIZE))
+        thing = self._objects.setdefault(key, [there_x, there_y, 0])
+        thing[2] += 1
+        self._objects_id += thing[2] == OBJECT_SIGHTINGS
+        if len(self._objects) > MAX_OBJECTS:
+            del self._objects[next(iter(self._objects))]  # The oldest.
+            self._objects_id += 1
 
 
 class CameraFeed:

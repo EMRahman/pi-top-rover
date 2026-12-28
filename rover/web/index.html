@@ -48,8 +48,8 @@ a, button, input, label { touch-action: manipulation; } /* No double-tap zoom. *
 #battery i::after { content: ""; position: absolute; right: -5px; top: 3px; width: 2px; height: 5px; border-radius: 1px; background: var(--paper); }
 #battery b { display: block; height: 100%; border-radius: 1px; background: var(--paper); }
 #battery.charging b { background: #4ade80; }
-#battery.low { color: var(--drive); }
-#battery.low b { background: var(--drive); }
+#battery.low { color: #ffc62e; }
+#battery.low b { background: #ffc62e; }
 #battery.empty { color: #ff5a4d; }
 #battery.empty b { background: #ff5a4d; }
 
@@ -924,7 +924,8 @@ $("shoot").addEventListener("click", async () => {
 $("closePhoto").addEventListener("click", () => { $("photo").hidden = true; });
 
 /* ---- Where the robot is ---- */
-let trail = [], trailId = 0, pose = [0, 0, 0];
+let trail = [], trailId = 0, pose = [0, 0, 0], objects = [], objectsId = 0, blocked = false;
+let edges = null; // What the map shows. It eases, so that it doesn't jump about.
 function drawMap() {
   const canvas = $("map"), ratio = devicePixelRatio || 1;
   const width = canvas.clientWidth, height = canvas.clientHeight;
@@ -934,8 +935,13 @@ function drawMap() {
 
   // The robot counts metres forward and left; on the map forward is up.
   const points = [...trail, pose];
-  const across = points.map(p => -p[1]), up = points.map(p => p[0]);
-  const left = Math.min(...across), right = Math.max(...across), low = Math.min(...up), high = Math.max(...up);
+  const reach = distance === null ? 0 : distance + FRONT + AXLE;
+  const seen = [...points, ...objects];
+  if (reach) seen.push([pose[0] + reach * Math.cos(pose[2]), pose[1] + reach * Math.sin(pose[2])]);
+  const across = seen.map(p => -p[1]), up = seen.map(p => p[0]);
+  const fit = [Math.min(...across), Math.max(...across), Math.min(...up), Math.max(...up)];
+  edges = edges ? edges.map((edge, i) => edge + (fit[i] - edge) * 0.25) : fit;
+  const [left, right, low, high] = edges;
   const zoom = Math.min((width - 44) / Math.max(1, right - left), (height - 56) / Math.max(1, high - low));
   const X = m => width / 2 + (m - (left + right) / 2) * zoom;
   const Y = m => height / 2 - 6 - (m - (low + high) / 2) * zoom;
@@ -946,6 +952,11 @@ function drawMap() {
   for (let m = Math.ceil((left - width / zoom) / square) * square; X(m) < width; m += square) { c.moveTo(X(m), 0); c.lineTo(X(m), height); }
   for (let m = Math.ceil((low - height / zoom) / square) * square; Y(m) > 0; m += square) { c.moveTo(0, Y(m)); c.lineTo(width, Y(m)); }
   c.stroke();
+
+  // Things the distance sensor has seen on the way.
+  const block = Math.max(5, 0.1 * zoom);
+  c.fillStyle = "#ff9d7a";
+  for (const [ahead, side] of objects) c.fillRect(X(-side) - block / 2, Y(ahead) - block / 2, block, block);
 
   c.strokeStyle = "#ffc62e"; c.lineWidth = 3; c.lineJoin = c.lineCap = "round"; c.beginPath();
   points.forEach((p, i) => c[i ? "lineTo" : "moveTo"](X(-p[1]), Y(p[0])));
@@ -958,9 +969,10 @@ function drawMap() {
   c.fillStyle = "#3b82f6cc"; c.beginPath(); c.moveTo(0, 0);
   c.arc(0, 0, 30, -Math.PI / 2 - 0.5, -Math.PI / 2 + 0.5); c.fill();
   c.restore();
-  if (distance !== null) {
-    const away = -(distance + FRONT + AXLE) * zoom;
-    c.strokeStyle = shade(distance); c.lineWidth = 4; c.beginPath(); c.moveTo(-9, away); c.lineTo(9, away); c.stroke();
+  if (reach) { // What is ahead right now, and the sensor's view of it.
+    const away = -reach * zoom, half = Math.max(8, 0.1 * zoom), colour = blocked ? "#ff5a4d" : shade(distance);
+    c.fillStyle = colour + "33"; c.beginPath(); c.moveTo(0, 0); c.lineTo(-half, away); c.lineTo(half, away); c.fill();
+    c.fillStyle = colour; c.fillRect(-half, away - 6, half * 2, 6);
   }
   c.fillStyle = "#fff"; c.beginPath(); c.moveTo(0, -11); c.lineTo(8, 8); c.lineTo(-8, 8); c.closePath(); c.fill();
 }
@@ -971,12 +983,14 @@ async function follow() {
   for (;;) {
     if (document.hidden || locked) { await sleep(300); continue; }
     try {
-      const reply = await request(`/state?trail_id=${trailId}&from=${trail.length}`, {}, 2000);
+      const reply = await request(`/state?trail_id=${trailId}&from=${trail.length}&objects=${objectsId}`, {}, 2000);
       const state = await reply.json();
       if (misses > 1) turnedOff = false; // It is back.
       misses = 0;
       if (state.trail_id !== trailId) { trailId = state.trail_id; trail = []; }
       trail = trail.slice(0, state.trail_from).concat(state.trail);
+      if (state.objects) { objects = state.objects; objectsId = state.objects_id; }
+      blocked = state.blocked;
       pose = state.pose; limits = state.limits;
       if (performance.now() - touchedLook > 1000) aim = { pan: state.look[0], tilt: state.look[1] };
       const { problems } = state;

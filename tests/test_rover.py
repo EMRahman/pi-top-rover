@@ -142,6 +142,38 @@ class RoverTest(unittest.TestCase):
             self.assertGreaterEqual(self.rover.state()["distance"], 0.15)
             self.assertLessEqual(self.rover.state()["distance"], 0.36)
 
+    def test_objects_on_the_map(self):
+        class Sensor:
+            level = 1.0
+
+        def objects():
+            time.sleep(0.4)
+            return self.rover.state()["objects"]
+
+        self.rover.distance = sensor = Sensor()
+        self.rover._pose = (0.5, 0.0, 0.0)
+        self.assertEqual(objects(), [[1.6, 0.0]])
+        self.rover._pose = (0.5, 0.0, math.pi / 2)  # Turned left: the first one is remembered.
+        self.assertEqual(objects(), [[1.6, 0.0], [0.5, 1.1]])
+        known = self.rover.state()["objects_id"]
+        self.assertIsNone(self.rover.state(objects_id=known)["objects"])  # Nothing new to send.
+
+        sensor.level = 1.4  # It can now see through where that was.
+        self.assertEqual(objects(), [[1.6, 0.0], [0.5, 1.5]])
+        sensor.level = 1.8  # Too far away to place on the map.
+        self.assertEqual(objects(), [[1.6, 0.0]])
+        self.rover._pose = (0.5, 0.0, 0.0)
+        sensor.level = None  # One missed echo rubs nothing out, but silence does.
+        self.assertIn([1.6, 0.0], objects())
+        time.sleep(1.0)
+        self.assertNotIn([1.6, 0.0], objects())
+
+        sensor.level = 0.5
+        self.assertTrue(objects())
+        sensor.level = None
+        self.rover.reset_map()
+        self.assertEqual(self.rover.state()["objects"], [])
+
     def test_camera_mount_directions_and_limits(self):
         self.rover.look(500, 20)
         time.sleep(1.0)

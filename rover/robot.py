@@ -314,16 +314,10 @@ class Rover:
             self._guide_file.write_text(json.dumps(guide))
 
     def state(self, trail_id=0, trail_from=0, objects_id=0):
-        problems = dict(self._problems)
-        for name in ("camera", "voice", "screen"):
-            part = getattr(self, name)
-            if part is not None and part.problem:
-                problems[name] = part.problem
-        if self.greeter and self.greeter.problem:
-            problems["faces"] = self.greeter.problem
         with self._lock:
+            problems = dict(self._problems)
             start = trail_from if trail_id == self._trail_id else 0
-            return {
+            result = {
                 "pose": [round(value, 3) for value in self._pose],
                 "look": list(self._wanted_look),
                 "limits": [PAN_LIMIT, TILT_LIMIT],
@@ -337,6 +331,8 @@ class Rover:
                 "speaking": self.voice.current if self.voice else None,
                 "battery": self.battery.level if self.battery else None,
                 "distance": self.distance.level if self.distance else None,
+                "distance_seen": bool(
+                    self.distance and (getattr(self.distance, "seen", False) or self.distance.level is not None)),
                 "distance_port": DISTANCE_PORT,
                 "auto_stop": self.auto_stop,
                 "blocked": self._blocked,
@@ -347,6 +343,14 @@ class Rover:
                 "problems": problems,
                 "simulated": self.simulated,
             }
+        for name in ("camera", "voice", "screen", "battery", "distance"):
+            part = getattr(self, name)
+            problem = getattr(part, "problem", None)
+            if problem:
+                problems[name] = problem
+        if self.greeter and self.greeter.problem:
+            problems["faces"] = self.greeter.problem
+        return result
 
     def _turn_radius(self):
         """Radius, in metres, of the curve driven with the stick at 45 degrees."""
@@ -373,14 +377,18 @@ class Rover:
         try:
             action()
         except Exception as error:
-            if name not in self._problems:
+            message = str(error) or type(error).__name__
+            with self._lock:
+                first = name not in self._problems
+                self._problems[name] = message
+            if first:
                 log.exception("%s failed; retrying", name)
-            self._problems[name] = str(error) or type(error).__name__
         else:
-            if name == "drive" and self._move_failed:
-                return  # Keep the warning until a new press actually moves the wheels.
-            if name in self._problems and self._has(name):
-                del self._problems[name]
+            with self._lock:
+                if name == "drive" and self._move_failed:
+                    return  # Keep the warning until a new press actually moves the wheels.
+                if name in self._problems and self._has(name):
+                    del self._problems[name]
 
     def _has(self, name):
         return (self._pan_tilt if name == "pan_tilt" else self._drive) is not None
@@ -670,18 +678,22 @@ class Gauge:
         self._read = read
         self._every = every
         self.level = None
+        self.seen = False
+        self.problem = None
         threading.Thread(target=self._run, name=name, daemon=True).start()
 
     def _run(self):
-        failing = False
         while True:
             try:
-                self.level = self._read()
-                failing = False
-            except Exception:
-                if not failing:
+                level = self._read()
+                if level is not None:
+                    self.seen = True
+                self.level = level
+                self.problem = None
+            except Exception as error:
+                if self.problem is None:
                     log.exception("Could not read the %s; retrying", self._name)
-                failing = True
+                self.problem = str(error) or type(error).__name__
                 self.level = None
             time.sleep(self._every)
 
@@ -790,7 +802,8 @@ def connect():
         problems=problems,
     )
     rover.greeter = attempt("faces", lambda: Greeter(rover.camera.latest, rover.greet))
-    rover._problems.update(problems)
+    with rover._lock:
+        rover._problems.update(problems)
     rover.screen = Face(rover.expression)
     rover.power_off = lambda: power_off(rover._power_off_failed)
     return rover

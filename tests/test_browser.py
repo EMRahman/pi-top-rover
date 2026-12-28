@@ -19,7 +19,7 @@ from pathlib import Path
 
 from rover import simulator
 from rover.pin import Pin
-from rover.robot import DRIVE_TIMEOUT
+from rover.robot import DRIVE_TIMEOUT, Gauge
 from rover.server import make_server
 
 
@@ -416,6 +416,198 @@ class BrowserTest(unittest.TestCase):
         self.assertNotIn("Let go", self.page(notice))
         self.release(W)
         self.assert_stops()
+
+    # --- Auto-stop button and safety message order --------------------------
+
+    def test_auto_stop_button_states(self):
+        def button():
+            return self.page("""(() => {
+                const b = document.getElementById("autoStop");
+                const dot = getComputedStyle(b.querySelector("span") || b, "::before").backgroundColor;
+                return {
+                    pressed: b.getAttribute("aria-pressed"),
+                    label: b.getAttribute("aria-label") || "",
+                    text: b.textContent.trim(),
+                    blind: b.classList.contains("blind"),
+                    dot,
+                };
+            })()""")
+
+        notice = "document.getElementById('notice').textContent"
+
+        # Practice robot sees a post at start, so the button turns green ("on").
+        self.wait_for(lambda: button()["pressed"] == "true" and not button()["blind"]
+                      and "on" in button()["text"].lower())
+        on = button()
+        self.assertIn("on", on["label"].lower())
+        self.assertNotIn("can't see", on["label"].lower())
+        self.assertEqual(on["dot"], "rgb(22, 163, 74)")
+
+        # A sensor that has never seen anything shows "can't see" (not green).
+        reading = [None]
+
+        def read():
+            if isinstance(reading[0], Exception):
+                raise reading[0]
+            return reading[0]
+
+        self.rover.distance = Gauge("distance", read, every=0.05)
+        self.wait_for(lambda: button()["blind"])
+        blind = button()
+        self.assertEqual(blind["pressed"], "true")
+        self.assertIn("can't see", blind["text"].lower())
+        self.assertIn("can't see", blind["label"].lower())
+        self.assertNotEqual(blind["dot"], "rgb(22, 163, 74)")
+
+        # Switching off and back on works in "can't see" and never turns green.
+        self.browser("click", "#autoStop")
+        self.wait_for(lambda: not self.rover.auto_stop and button()["pressed"] == "false")
+        off = button()
+        self.assertFalse(off["blind"])
+        self.assertIn("off", off["text"].lower())
+        self.assertIn("off", off["label"].lower())
+        self.assertNotEqual(off["dot"], "rgb(22, 163, 74)")
+
+        self.browser("click", "#autoStop")
+        self.wait_for(lambda: self.rover.auto_stop and button()["pressed"] == "true")
+        self.assertTrue(button()["blind"])
+        self.assertNotEqual(button()["dot"], "rgb(22, 163, 74)")
+
+        # Driving forward still works when the sensor hasn't seen anything.
+        self.press(W)
+        self.assert_drives()
+        self.release(W)
+        self.assert_stops()
+
+        # Seeing something (such as a hand) turns it green, and a clear room keeps it green.
+        reading[0] = 0.4
+        self.wait_for(lambda: not button()["blind"])
+        self.assertEqual(button()["dot"], "rgb(22, 163, 74)")
+        self.assertIn("on", button()["text"].lower())
+        reading[0] = None
+        time.sleep(0.35)
+        self.assertFalse(button()["blind"])
+        self.assertEqual(button()["dot"], "rgb(22, 163, 74)")
+
+        # A sensor fault turns it back to "can't see" and reports the fault; recovery turns it green.
+        with self.assertLogs("rover", "ERROR"):
+            reading[0] = OSError("loose wire")
+            self.wait_for(lambda: button()["blind"] and "loose wire" in self.page(notice))
+        self.assertNotEqual(button()["dot"], "rgb(22, 163, 74)")
+        reading[0] = 0.5
+        self.wait_for(lambda: not button()["blind"] and self.page(notice) == "Practice robot")
+
+        # No sensor at all shows "can't see", keeps the switch working, and allows driving.
+        self.rover.distance = None
+        self.wait_for(lambda: button()["blind"])
+        self.browser("click", "#autoStop")
+        self.wait_for(lambda: not self.rover.auto_stop and button()["pressed"] == "false")
+        self.browser("click", "#autoStop")
+        self.wait_for(lambda: self.rover.auto_stop and button()["blind"])
+        self.press(W)
+        self.assert_drives()
+        self.release(W)
+        self.assert_stops()
+
+    def test_safety_messages_come_first(self):
+        notice = "document.getElementById('notice').textContent"
+
+        # A lasting voice problem shows when nothing more urgent is wrong, and
+        # doesn't overwrite short flash() messages.
+        self.rover.voice.problem = "No voice installed"
+        self.rover.greeter.problem = "No face models"
+        self.wait_for(lambda: self.page(notice) == "No voice installed")
+
+        self.rover.camera.waking = True
+        self.wait_for(lambda: self.page(notice) == "Waking up the camera…")
+
+        self.browser("click", "#autoStop")
+        self.wait_for(lambda: "Auto-stop is off" in self.page(notice))
+        time.sleep(0.4)  # Several /state polls while voice problem stays set.
+        self.assertIn("Auto-stop is off", self.page(notice))
+        self.browser("click", "#autoStop")
+        self.wait_for(lambda: self.rover.auto_stop and "Auto-stop is on" in self.page(notice))
+
+        # Low battery, sensor faults, Auto-stop blocking and wheel faults all beat
+        # short messages, camera waking, camera faults, voice and faces.
+        battery = [dict(percent=4, charging=False)]
+        self.rover.battery = Gauge("battery", lambda: battery[0], every=0.05)
+        self.wait_for(lambda: "battery is very low (4%)" in self.page(notice))
+
+        # A camera fault never hides a low battery either.
+        self.rover.camera.problem = "No USB camera"
+        time.sleep(0.25)
+        self.assertIn("battery is very low (4%)", self.page(notice))
+
+        # A battery gauge fault also beats camera, voice and faces.
+        with self.assertLogs("rover", "ERROR"):
+            self.rover.battery = Gauge("battery", lambda: (_ for _ in ()).throw(OSError("battery I2C")), every=0.05)
+            self.wait_for(lambda: "battery I2C" in self.page(notice))
+
+        # Restore a 4% battery, then check Auto-stop blocking beats waking, sensor fault, battery, voice and faces.
+        distance = [0.15]
+
+        def read_distance():
+            if isinstance(distance[0], Exception):
+                raise distance[0]
+            return distance[0]
+
+        self.rover.battery = Gauge("battery", lambda: battery[0], every=0.05)
+        self.wait_for(lambda: "battery is very low (4%)" in self.page(notice))
+
+        self.rover.distance = Gauge("distance", read_distance, every=0.05)
+        self.wait_for(lambda: self.rover.distance.level == 0.15)
+        self.rover.camera.problem = None
+        self.press(W)
+        self.wait_for(lambda: self.page(notice).startswith("Auto-stop:"))
+        with self.assertLogs("rover", "ERROR"):
+            distance[0] = OSError("sensor dead")
+            self.wait_for(lambda: "distance" in self.rover.state()["problems"])
+            time.sleep(0.25)
+            self.assertTrue(self.page(notice).startswith("Auto-stop:"))
+
+        # Wheel fault beats Auto-stop blocking.
+        with self.rover._lock:
+            self.rover._move_failed = True
+            self.rover._problems["drive"] = "motor board gone"
+        self.wait_for(lambda: "The wheels aren't working" in self.page(notice))
+
+        # Letting go clears Auto-stop; clearing drive fault reveals the sensor fault above battery/camera.
+        self.release(W)
+        with self.rover._lock:
+            self.rover._move_failed = False
+            self.rover._problems.pop("drive", None)
+        self.rover.camera.problem = "No USB camera"
+        self.wait_for(lambda: "sensor dead" in self.page(notice))
+
+        # Clear higher warnings and check "The picture has frozen" beats voice and faces,
+        # but never hides battery, sensor or Auto-stop warnings.
+        self.rover.camera.problem = None
+        self.rover.camera.waking = False
+        distance[0] = 1.5
+        battery[0] = {"percent": 80, "charging": False}
+
+        real_frame = self.rover.camera.frame
+        self.rover.camera.frame = lambda after, timeout=1.0: (time.sleep(0.1), None)[1]
+        self.addCleanup(setattr, self.rover.camera, "frame", real_frame)
+        self.wait_for(lambda: "The picture has frozen" in self.page(notice), seconds=4.0)
+
+        battery[0] = {"percent": 4, "charging": False}
+        self.wait_for(lambda: "battery is very low (4%)" in self.page(notice))
+        battery[0] = {"percent": 80, "charging": False}
+        self.wait_for(lambda: "The picture has frozen" in self.page(notice))
+
+        distance[0] = 0.15
+        self.wait_for(lambda: self.rover.distance.level == 0.15)
+        self.press(W)
+        self.wait_for(lambda: self.page(notice).startswith("Auto-stop:"))
+        self.release(W)
+        distance[0] = 1.5
+        self.wait_for(lambda: "The picture has frozen" in self.page(notice))
+
+        with self.assertLogs("rover", "ERROR"):
+            distance[0] = OSError("bad echo")
+            self.wait_for(lambda: "bad echo" in self.page(notice))
 
 
 if __name__ == "__main__":

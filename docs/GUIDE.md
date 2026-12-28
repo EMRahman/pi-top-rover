@@ -110,6 +110,11 @@ It switches back on each time the program starts. It only knows what the sensor
 sees, so it cannot stop at stairs, and does nothing if the sensor is unplugged.
 Change the distance with `AUTO_STOP_AT` at the top of `rover/robot.py`.
 
+The **Auto-stop** button shows **can't see** in yellow until the sensor has picked up
+something since the program started, or if the sensor is missing or has a problem. Put
+a hand in front of the sensor to check it: once it sees something, the button turns
+green and says **on**. You can still switch **Auto-stop** off and on at any time.
+
 ## Recognising faces
 
 Run this once on the Pi. It downloads two files (39 MB) from OpenCV's collection:

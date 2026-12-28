@@ -57,6 +57,7 @@ class BrowserTest(unittest.TestCase):
     def setUp(self):
         self.rover = simulator.connect()
         self.told = []  # What the robot was told: when, and whether to go or stop.
+        newest, counting = {}, threading.Lock()  # The number of each page's newest command.
         self.lost = lambda going: False  # Which commands go missing on the way.
         self.arriving = threading.Event()  # Cleared: commands are held up on the way.
         self.arriving.set()
@@ -67,7 +68,12 @@ class BrowserTest(unittest.TestCase):
             if self.lost(going):
                 raise OSError("lost on the way")
             self.arriving.wait(10)
-            self.told.append((time.monotonic(), going))
+            client, seq = rest[1:3]
+            with counting:
+                # The robot ignores a "go" that a newer command has overtaken on the way.
+                if not going or seq > newest.get(client, -1):
+                    self.told.append((time.monotonic(), going))
+                newest[client] = max(seq, newest.get(client, -1))
             return drive(x, y, *rest)
 
         self.rover.drive = told
@@ -544,6 +550,14 @@ class BrowserTest(unittest.TestCase):
             self.release(W)
             time.sleep(1)
         self.assertLessEqual(len(lost) - tries, 5)  # It doesn't try for ever.
+
+    def test_go_that_arrives_after_the_stop_is_left_out(self):
+        self.assertTrue(self.rover.drive(0, 1, 0.2, "ipad", 1, 1))
+        self.assert_drives()
+        self.assertTrue(self.rover.drive(0, 0, 0.2, "ipad", 3, 1))
+        self.assertFalse(self.rover.drive(0, 1, 0.2, "ipad", 2, 1))
+        self.assertEqual([going for _, going in self.told], [True, False])
+        self.assert_stops()
 
     def test_late_commands_cannot_set_it_off_again(self):
         notice = "document.getElementById('notice').textContent"
@@ -1127,6 +1141,7 @@ class BrowserTest(unittest.TestCase):
 
     def test_both_layouts_fit_every_screen(self):
         self.addCleanup(self.browser, "size")
+        usual = self.page("[innerWidth, innerHeight]")
         # The pads and the picture were this wide before the sections had headings.
         sizes = {(320, 568): (160, 211), (568, 320): (140, 240), (390, 664): (160, 339), (390, 844): (160, 390),
                  (844, 390): (140, 435), (820, 1180): (210, 816), (1180, 820): (210, 712), (1280, 800): (210, 812)}
@@ -1165,6 +1180,8 @@ class BrowserTest(unittest.TestCase):
                     self.assertEqual(seen["shoot"][0] > middle, camera_first)  # and the photo button on the other.
             if side == "right":
                 self.browser("size")
+                # Until the page is back to its usual size, the click could miss the button.
+                self.wait_for(lambda: self.page("[innerWidth, innerHeight]") == usual)
                 self.swap()
 
     @staticmethod

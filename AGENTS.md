@@ -11,22 +11,33 @@ first run.
 ## The order to work in
 
 1. Change the code on your computer, on a branch.
-2. Run the tests, and try the page with the practice robot. Neither needs a robot:
+2. Run every test, and try the page with the practice robot. Neither needs a robot:
    ```
-   python3 -m unittest
+   uv run --no-project --python 3.11 --with pillow python -m tests
    python3 -m rover --dry-run
    ```
+   The first command takes about a minute. It uses the rover's version of Python, runs
+   many tests at once, and fails if any test failed or was skipped.
+
    Some tests use the page in a hidden Chrome, with real keys and touches, and check
-   what the practice robot was told to do. They need Node and Chrome (or Chromium), and
-   are skipped where those are missing, as on the Pi. So run them on your computer
-   whenever you change the page. To run only those:
+   what the practice robot was told to do. They need Node and Chrome (or Chromium). If
+   Chrome isn't found, put the path of its program in `CHROME`. To run only those:
    ```
    python3 -m unittest -v tests.test_browser
    ```
-   If Chrome isn't found, put the path of its program in `CHROME`.
+   `python3 -m unittest` also runs every test, one at a time. It takes several minutes,
+   and doesn't fail when tests are skipped.
 3. Copy it to the rover and try it there.
 4. Only then merge to `main` and push. Other people run what is on `main`, and it
    moves a real robot, so don't push code that hasn't been on one.
+
+**Before opening a pull request, and again before pushing more changes to it**, run every
+test on your own computer, with the first command in step 2. Open it only if nothing
+failed and nothing was skipped, and paste the command's last line into it.
+
+Tests don't run on GitHub, on purpose: nothing should be charged for. Don't add GitHub
+Actions, or any other online service that runs tests. So nothing else will catch what
+you skip. If a test fails on and off, mend it. Don't just run it again.
 
 Agents: ask before pushing, and before starting or stopping anything on the rover.
 

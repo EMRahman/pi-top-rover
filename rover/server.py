@@ -5,7 +5,8 @@ On the Pi:
     python3 -m rover --dry-run   # A pretend robot, on any computer.
 
 The page asks for a PIN, which is printed when you start the program in a
-terminal. To see it at any time, run: python3 -m rover.pin
+terminal. To see it at any time, press "Show it on the robot" on the page, or
+run: python3 -m rover.pin
 Nothing is encrypted, so use it at home and do not forward the port to the internet.
 """
 
@@ -161,7 +162,15 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(body or b"{}")
             if not isinstance(data, dict):
                 raise ValueError("Expected a JSON object")
-            if self.path == "/pin":
+            if self.path == "/pin" and "show" in data:
+                # No PIN is needed: only someone beside the robot can read its screen.
+                # The answer never holds it. {"show": false} only asks after the screen.
+                if not isinstance(data["show"], bool):
+                    raise ValueError("show must be true or false")
+                if data["show"]:
+                    self.rover.show_pin(self.pin.pin)
+                self.rover.check_screen()
+            elif self.path == "/pin":
                 if not self.pin.check(words(data, "pin", 20)):
                     return self.reply_json(403, {"error": "That isn't the PIN"})
                 headers = {"Set-Cookie": "{}={}; Max-Age={}; Path=/; HttpOnly; SameSite=Strict".format(

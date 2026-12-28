@@ -15,10 +15,26 @@ python3 -m rover
 ```
 
 Open the address it prints on any phone or tablet on the same Wi-Fi, and type the
-PIN it prints. Each device only has to do that once. To see the PIN again, run
-`python3 -m rover.pin` on the Pi, in the same folder. In Safari,
+PIN it prints. Each device only has to do that once. To see the PIN again, see
+[The PIN](#the-pin). In Safari,
 Share > Add to Home Screen makes it full screen (if you already saved a bookmark
 or home screen icon, add it again to see the new robot icon). Ctrl+C on the Pi stops it.
+
+### The PIN
+
+A phone or tablet that the robot doesn't know asks for the PIN. To see it:
+
+- **Beside the robot:** press **Show it on the robot**, then look at the little screen on the
+  robot. The PIN stays there for a minute. It works while the robot is asleep, and doesn't
+  wake it. Press again if you need longer.
+- **Or on the Pi**, in the robot's folder, run `python3 -m rover.pin`. Use this if the page
+  says the screen isn't working, or nothing shows. The practice robot has no screen, so
+  use this for it too.
+
+The button only puts the PIN on the robot's screen. The robot doesn't say it aloud or send it
+to the phone.
+
+### Controls
 
 | To do this | Touch | Keyboard |
 | --- | --- | --- |
@@ -133,7 +149,7 @@ also starts again by itself if it crashes. To look after it:
 | To do this | On the Pi |
 | --- | --- |
 | See if it is running | `systemctl --user status rover` |
-| See the PIN | `cd ~/pi-top-rover && python3 -m rover.pin` |
+| See the PIN | `cd ~/pi-top-rover && python3 -m rover.pin`, or press **Show it on the robot** on the PIN page |
 | See its messages | `journalctl _SYSTEMD_USER_UNIT=rover.service` |
 | Stop it until the next start | `systemctl --user stop rover` |
 | Start it again | `systemctl --user start rover` |
@@ -253,9 +269,13 @@ on the same Wi-Fi could still listen in. So:
 - Do not forward the port to the internet.
 - Do not use it on public, school or shared Wi-Fi.
 - Stop the program when you are not using it.
+- Anyone beside the robot can read the PIN, by pressing **Show it on the robot**. Anyone on
+  your Wi-Fi can press it too, without the PIN, but only someone who can see the robot's
+  screen can read it. If somebody shouldn't have it any more, change it: see
+  [If something is wrong](#if-something-is-wrong).
 - Never commit the `data/` folder. It holds people's faces and the PIN.
 - Don't share `data/pin.json`. It also holds the secret key that lets the robot remember
-  devices. To see only the PIN, run `python3 -m rover.pin`.
+  devices. To see only the PIN, see [The PIN](#the-pin).
 - Older versions wrote the PIN in the robot's messages at every start, so old logs may
   still show it. If you have shared one, change `pin` in `data/pin.json` and restart the
   program. The old PIN is then useless, and every device has to type the new one.

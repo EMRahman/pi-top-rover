@@ -552,6 +552,35 @@ class SleepTest(unittest.TestCase):
             self.motors.fail_stops = 0
             self.wait_for(self.is_asleep)
 
+    def test_the_pin_shows_while_asleep_and_wakes_nothing(self):
+        self.rover.screen = types.SimpleNamespace(problem=None)
+        self.rover.sleep()
+        self.wait_for(lambda: self.sensor.log == ["off"])
+        self.motors.calls.clear()
+        servos, touched = self.servos(), self.rover._touched_at
+        self.assertIsNone(self.rover.expression())
+        self.set(PIN_SHOWN=0.5)
+        self.assertEqual(self.call("POST", "/pin", {"show": True}, cookie="")[0], 200)
+        look = self.rover.expression()
+        self.assertEqual(look["text"], "PIN: " + self.pin.pin)
+        eyes = Eyes(0)  # Sleeping eyes would hide the words.
+        eyes.next({"mood": "asleep", "gaze": [0, 0]}, 0)
+        self.assertEqual(eyes.next(look, 1), look["text"])
+        time.sleep(0.6)
+        self.assertIsNone(self.rover.expression())  # pi-top's menu comes back.
+        self.assertTrue(self.is_asleep())
+        self.assertEqual(self.rover._touched_at, touched)
+        self.assertEqual((self.camera_log, self.sensor.log, self.said), ([], ["off"], []))
+        self.assertNotIn("move", self.motors.calls)
+        self.assertEqual(self.servos(), servos)
+
+    def test_falling_asleep_while_the_pin_shows_brings_no_eyes_with_it(self):
+        self.set(PIN_SHOWN=0.3)
+        self.rover.show_pin(self.pin.pin)
+        self.rover.sleep()  # No page is open, so the eyes are off, and stay off.
+        time.sleep(0.4)
+        self.assertIsNone(self.rover.expression())
+
     def test_guessing_the_pin_does_not_keep_it_awake(self):
         self.set(SLEEP_AFTER=0.5)
         self.rover.touched()

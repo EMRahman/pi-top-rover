@@ -57,6 +57,7 @@ TURN_SCALE = 0.7  # Below 1 makes turning gentler than driving.
 # The tablet repeats its drive command while a finger is down. If nothing
 # arrives for this long (Wi-Fi dropped, browser closed), the motors stop.
 DRIVE_TIMEOUT = 0.6
+STOP_TIMEOUT = 1.0  # How long to wait for the motors before refusing to turn off.
 
 # To save the battery, the camera and the eyes on the little screen go off when no
 # page or greeting has used them for this many seconds.
@@ -124,8 +125,12 @@ class Rover:
         self._problems = dict(problems or {})
 
         self._lock = threading.Lock()
+        self._stopped = threading.Condition(self._lock)
         self._wake = threading.Event()
         self._closing = False
+        self._turning_off = False
+        self._must_stop = False  # Even a new press must wait for a successful stop.
+        self._move_failed = False
 
         self._wanted_drive = STOPPED
         self._drive_deadline = 0.0
@@ -155,13 +160,16 @@ class Rover:
         self._thread.start()
 
     def close(self):
-        """Stop the motors, then the thread."""
-        self._closing = True
+        """Have the motor thread stop the wheels before it exits."""
+        with self._lock:
+            if not self._closing:
+                self._closing = True
+                self._wanted_drive = STOPPED
+                self._must_stop = self._drive is not None
+                if self._thread.ident is None:
+                    self.start()
         self._wake.set()
-        if self._thread.is_alive():
-            self._thread.join(timeout=3)
-        if self._drive is not None:
-            self._drive.stop()
+        self._thread.join()
 
     # --- Called by the web server -------------------------------------------
 
@@ -179,6 +187,12 @@ class Rover:
                 self._pages.pop(next(iter(self._pages)))
             page = self._pages.setdefault(client, {"seq": -1, "press": -1, "until": 0.0})
             in_time = (seq is None or seq > page["seq"]) and not self._is_over(client, press)
+            if self._turning_off or self._must_stop or self._closing:
+                # End even a press that first arrived during the stop.
+                if press is not None:
+                    page["press"] = max(page["press"], press)
+                    page["until"] = 0.0
+                in_time = False
             if not in_time and wanted != STOPPED:
                 return False
             self._wanted_drive = wanted
@@ -196,7 +210,7 @@ class Rover:
         return press < page["press"] or time.monotonic() > page["until"]
 
     def timed_out(self, client, press):
-        """Did the robot stop hearing from this press, and so give up on it?"""
+        """Has this press ended, so the page should ask for a new one?"""
         with self._lock:
             return self._is_over(client, press)
 
@@ -242,9 +256,34 @@ class Rover:
         if self.power_off is None:
             raise BusyError("The robot can't turn itself off")
         with self._lock:
-            self._wanted_drive = STOPPED
+            if self._turning_off or self._closing:
+                raise BusyError("The robot is already turning off")
+            self._turning_off = True
+            self._end_presses()
         self._wake.set()
-        self.power_off()
+        try:
+            with self._stopped:
+                # wait_for releases the lock so the motor thread can finish the stop.
+                if not self._stopped.wait_for(self._wheels_stopped, STOP_TIMEOUT):
+                    raise BusyError("I can't tell if the wheels have stopped. The robot is staying on.")
+            self.power_off()
+        except Exception:
+            self._power_off_failed()
+            raise
+
+    def _power_off_failed(self):
+        with self._lock:
+            self._turning_off = False
+
+    def _wheels_stopped(self):
+        return self._drive is None or (self._applied_drive == STOPPED and not self._must_stop)
+
+    def _end_presses(self):
+        """Under the lock, finish every held press and insist on a stop."""
+        self._wanted_drive = STOPPED
+        self._must_stop = not self._wheels_stopped()
+        for page in self._pages.values():
+            page["until"] = 0.0
 
     def reset_map(self):
         with self._lock:
@@ -301,6 +340,7 @@ class Rover:
                 "distance_port": DISTANCE_PORT,
                 "auto_stop": self.auto_stop,
                 "blocked": self._blocked,
+                "turning_off": self._turning_off,
                 "guide": dict(self._guide, lens=self._lens, turn=self._turn_radius()),
                 "greeting": bool(self.greeter and self.greeter.watching),
                 "waking": bool(self.camera and self.camera.waking),
@@ -316,10 +356,15 @@ class Rover:
     # --- The hardware thread ------------------------------------------------
 
     def _run(self):
-        while not self._closing:
+        while True:
             self._wake.wait(TICK)
             self._wake.clear()
             self._step("drive", self._apply_drive)
+            with self._lock:
+                if self._closing:
+                    if self._wheels_stopped():
+                        return
+                    continue
             self._step("pan_tilt", self._apply_look)
             self._step("map", self._track)
 
@@ -332,6 +377,8 @@ class Rover:
                 log.exception("%s failed; retrying", name)
             self._problems[name] = str(error) or type(error).__name__
         else:
+            if name == "drive" and self._move_failed:
+                return  # Keep the warning until a new press actually moves the wheels.
             if name in self._problems and self._has(name):
                 del self._problems[name]
 
@@ -345,18 +392,34 @@ class Rover:
             if time.monotonic() > self._drive_deadline:
                 self._wanted_drive = STOPPED
             wanted = self._hold_back(self._wanted_drive)
-        if wanted == self._applied_drive:
-            return
-        self._applied_drive = None  # If this fails, send it again next time.
-        if wanted == STOPPED:
-            self._drive.stop()
-        else:
-            forward, turn = wanted
-            self._drive.robot_move(
-                forward * self._drive.max_motor_speed,
-                turn * self._drive.max_robot_angular_speed,
-            )
-        self._applied_drive = wanted
+            if self._must_stop or self._applied_drive is None:
+                wanted = STOPPED
+            if wanted == self._applied_drive and not self._must_stop:
+                return
+            # A move in progress must never count as a confirmed stop.
+            self._applied_drive = None
+        try:
+            if wanted == STOPPED:
+                self._drive.stop()
+            else:
+                forward, turn = wanted
+                self._drive.robot_move(
+                    forward * self._drive.max_motor_speed,
+                    turn * self._drive.max_robot_angular_speed,
+                )
+        except Exception:
+            with self._lock:
+                if wanted != STOPPED:
+                    self._move_failed = True
+                self._end_presses()
+            raise
+        with self._stopped:
+            self._applied_drive = wanted
+            if wanted == STOPPED:
+                self._must_stop = False
+                self._stopped.notify_all()
+            else:
+                self._move_failed = False
 
     def _hold_back(self, wanted):
         """Auto-stop: take out the forward part if something is too close.
@@ -660,7 +723,7 @@ def speak(text):
         raise RuntimeError("Speech failed: " + (detail[-1] if detail else "no details"))
 
 
-def power_off():
+def power_off(on_failure=None):
     command = ["sudo", "-n", "systemctl", "poweroff"]
     # Ask first whether it is allowed, so that the page can be told.
     allowed = subprocess.run(command[:2] + ["-l"] + command[2:], stdin=subprocess.DEVNULL,
@@ -670,8 +733,15 @@ def power_off():
 
     def go():
         log.info("Turning off, as asked on the page")
-        if subprocess.run(command, stdin=subprocess.DEVNULL).returncode:
+        try:
+            if not subprocess.run(command, stdin=subprocess.DEVNULL, timeout=10).returncode:
+                return
+        except Exception:
+            log.exception("Could not turn off the Pi")
+        else:
             log.error("The Pi would not turn off")
+        if on_failure is not None:
+            on_failure()
 
     threading.Timer(1.0, go).start()  # Leave time to answer the page.
 
@@ -690,10 +760,8 @@ def connect():
 
     def build_drive():
         from pitop import DriveController
-        drive = DriveController(left_motor_port=LEFT_MOTOR_PORT,
-                                right_motor_port=RIGHT_MOTOR_PORT)
-        drive.stop()
-        return drive
+        return DriveController(left_motor_port=LEFT_MOTOR_PORT,
+                               right_motor_port=RIGHT_MOTOR_PORT)
 
     def build_pan_tilt():
         from pitop import PanTiltController
@@ -724,5 +792,5 @@ def connect():
     rover.greeter = attempt("faces", lambda: Greeter(rover.camera.latest, rover.greet))
     rover._problems.update(problems)
     rover.screen = Face(rover.expression)
-    rover.power_off = power_off
+    rover.power_off = lambda: power_off(rover._power_off_failed)
     return rover

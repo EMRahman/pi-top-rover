@@ -360,7 +360,7 @@ $("lock").addEventListener("submit", async event => {
 const notices = {};
 function notice(name, text) {
   notices[name] = text;
-  $("notice").textContent = notices.offline || notices.press || notices.drive || notices.camera || notices.blocked || notices.face || notices.say || notices.faces || notices.pan_tilt || notices.distance || notices.battery || notices.simulated || "";
+  $("notice").textContent = notices.offline || notices.power || notices.drive || notices.press || notices.camera || notices.blocked || notices.face || notices.say || notices.faces || notices.pan_tilt || notices.distance || notices.battery || notices.simulated || "";
 }
 const timers = {};
 function flash(text, name = "say") {
@@ -395,7 +395,7 @@ $("turnOff").addEventListener("click", async () => {
     await send("/turn-off", {});
     turnedOff = true;
     notice("offline", "The robot is turning off…");
-  } catch (error) { flash(error.message); }
+  } catch (error) { flash(error.message, "power"); }
   $("turnOff").disabled = false;
   $("power").hidden = true;
 });
@@ -463,7 +463,7 @@ async function sendDrive(ms = 1000) {
     if (!reply.ok) return false;
     if ((await reply.json()).timed_out && going && press === mine) {
       letGo();
-      flash("The robot lost touch for a moment, so it stopped. Let go, then press again.", "press");
+      flash("The robot stopped. Let go, then press again.", "press");
     }
     return true;
   } catch { return false; }
@@ -1040,7 +1040,7 @@ async function follow() {
     try {
       const reply = await request(`/state?trail_id=${trailId}&from=${trail.length}&objects=${objectsId}`, {}, 2000);
       const state = await reply.json();
-      if (misses > 1) turnedOff = false; // It is back.
+      turnedOff = state.turning_off;
       misses = 0;
       if (state.trail_id !== trailId) { trailId = state.trail_id; trail = []; }
       trail = trail.slice(0, state.trail_from).concat(state.trail);
@@ -1058,7 +1058,7 @@ async function follow() {
       if (performance.now() - guideTouched > 2000) guide = state.guide;
       $("sensor").textContent = `Distance sensor (${state.distance_port}): ` + (state.distance === null ? "nothing seen" : spell(state.distance));
       notice("distance", problems.distance && "The distance sensor isn't working: " + problems.distance);
-      notice("drive", problems.drive && "The wheels aren't working: " + problems.drive);
+      notice("drive", problems.drive && "The wheels aren't working. Let go, then press again.");
       notice("camera", problems.camera ? "No picture: " + problems.camera : state.waking ? "Waking up the camera…" : frozen ? "The picture has frozen. Drive carefully!" : "");
       notice("pan_tilt", problems.pan_tilt && "The camera can't turn: " + problems.pan_tilt);
       if (problems.voice) notice("say", problems.voice);

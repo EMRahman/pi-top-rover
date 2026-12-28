@@ -141,6 +141,30 @@ class BrowserTest(unittest.TestCase):
         self.release(W)
         self.assert_stops()
 
+    def test_wheel_warning_stays_until_a_new_press_works(self):
+        notice = "document.getElementById('notice').textContent"
+        motors = self.rover._drive
+        move = motors.robot_move
+
+        def fail_once(forward, turn):
+            if not forward and not turn:  # The practice robot also uses robot_move for stop().
+                return move(forward, turn)
+            motors.robot_move = move
+            raise OSError("loose cable")
+
+        motors.robot_move = fail_once
+        with self.assertLogs("rover", "ERROR"):
+            self.press(W)
+            self.wait_for(lambda: "The wheels aren't working" in self.page(notice))
+        self.assert_stops()
+        self.assertIn("The wheels aren't working", self.page(notice))
+        self.release(W)
+        self.press(W)
+        self.assert_drives()
+        self.wait_for(lambda: self.page(notice) == "Practice robot")
+        self.release(W)
+        self.assert_stops()
+
     def test_quick_tap(self):
         self.press(W)
         self.release(W)

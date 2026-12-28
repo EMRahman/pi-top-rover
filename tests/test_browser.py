@@ -1140,18 +1140,22 @@ class BrowserTest(unittest.TestCase):
             self.swap()
             self.assertEqual(self.page("document.activeElement.id"), "swap")
 
+    # Screens to try. The pads and the picture were this wide before the sections had headings.
+    SIZES = {(320, 568): (160, 211), (568, 320): (140, 240), (390, 664): (160, 339), (390, 844): (160, 390),
+             (844, 390): (140, 435), (820, 1180): (210, 816), (1180, 820): (210, 712), (1280, 800): (210, 812)}
+
+    def set_size(self, size):
+        self.browser("size", *size)
+        self.wait_for(lambda: self.page("[innerWidth, innerHeight]") == list(size))
+
     def test_both_layouts_fit_every_screen(self):
         self.addCleanup(self.browser, "size")
         usual = self.page("[innerWidth, innerHeight]")
-        # The pads and the picture were this wide before the sections had headings.
-        sizes = {(320, 568): (160, 211), (568, 320): (140, 240), (390, 664): (160, 339), (390, 844): (160, 390),
-                 (844, 390): (140, 435), (820, 1180): (210, 816), (1180, 820): (210, 712), (1280, 800): (210, 812)}
         for side in ("right", "left"):
             self.assertEqual(self.driving_side(), side)
-            for size, (pad, picture) in sizes.items():
+            for size, (pad, picture) in self.SIZES.items():
                 with self.subTest(size=size, driving=side):
-                    self.browser("size", *size)
-                    self.wait_for(lambda: self.page("[innerWidth, innerHeight]") == list(size))
+                    self.set_size(size)
                     self.assertEqual(self.driving_side(), side)
                     seen = self.page("""(() => {
                         const box = at => {
@@ -1184,6 +1188,75 @@ class BrowserTest(unittest.TestCase):
                 # Until the page is back to its usual size, the click could miss the button.
                 self.wait_for(lambda: self.page("[innerWidth, innerHeight]") == usual)
                 self.swap()
+
+    def test_speed_label_can_be_seen_on_every_screen(self):
+        self.addCleanup(self.browser, "size")
+        usual = self.page("[innerWidth, innerHeight]")
+        for side in ("right", "left"):
+            self.assertEqual(self.driving_side(), side)
+            for size in self.SIZES:
+                with self.subTest(size=size, driving=side):
+                    self.set_size(size)
+                    seen = self.page("""(() => {
+                        const edges = ({ left, top, right, bottom }) => [left, top, right, bottom];
+                        const box = at => edges(document.querySelector(at).getBoundingClientRect());
+                        const legend = document.querySelector(".speed legend"), style = getComputedStyle(legend);
+                        const range = document.createRange();
+                        range.selectNodeContents(legend);
+                        const word = edges(range.getBoundingClientRect()), middle = (word[1] + word[3]) / 2;
+                        const at = x => document.elementFromPoint(x, middle);
+                        const under = at(word[0] + 1).value;  // What a tap on the word chooses.
+                        legend.style.pointerEvents = "auto";  // Or it is never found at a place on the screen.
+                        const uncovered = [word[0] + 1, (word[0] + word[2]) / 2, word[2] - 1].every(x => at(x) === legend);
+                        legend.style.pointerEvents = "";
+                        return {
+                            text: legend.innerText, font: parseFloat(style.fontSize), under, uncovered,
+                            shown: [style.visibility, style.opacity, style.clipPath], word,
+                            legend: box(".speed legend"), control: box(".speed"),
+                            others: ["#driving", "#speedometer", "#showLines", "#openAdjust", "#autoStop", "#drive", ".view"].map(box)
+                                .concat([...document.querySelectorAll(".speed span")].map(one => edges(one.getBoundingClientRect()))),
+                            // How much of each choice can be pressed, and whether its top and bottom edges really work.
+                            targets: [...document.querySelectorAll(".speed input")].map(one => {
+                                const { left, top, width, height } = one.getBoundingClientRect(), x = left + width / 2;
+                                return [width, height, [top + 1, top + height - 1].every(y => document.elementFromPoint(x, y) === one)];
+                            }),
+                        };
+                    })()""")
+                    self.assertEqual(seen["text"], "Speed")
+                    self.assertEqual(seen["shown"], ["visible", "1", "none"])
+                    self.assertGreaterEqual(seen["font"], 11)
+                    self.assertTrue(seen["uncovered"])
+                    self.assertEqual(seen["under"], "0.2")  # Never a faster one.
+                    legend, word, control = seen["legend"], seen["word"], seen["control"]
+                    self.assertTrue(legend[0] <= word[0] and word[2] <= legend[2], (word, legend))
+                    self.assertTrue(control[0] < legend[0] and control[1] < legend[1]
+                                    and legend[2] < control[2] and legend[3] < control[3], (legend, control))
+                    self.assertTrue(control[0] >= 0 and control[1] >= 0 and control[2] <= size[0] and control[3] <= size[1], control)
+                    for other in seen["others"]:
+                        self.assertFalse(self.overlap(legend, other), (legend, other))
+                    width, height = size
+                    tall = 36 if width > height and height <= 345 else 40 if width < height <= 725 else 44
+                    for across, high, works in seen["targets"]:
+                        self.assertGreaterEqual(across, (control[2] - control[0]) / 3 - 0.1)
+                        self.assertGreaterEqual(high, tall)
+                        self.assertTrue(works)
+            if side == "right":
+                self.browser("size")
+                self.wait_for(lambda: self.page("[innerWidth, innerHeight]") == usual)
+                self.swap()
+
+    def test_focus_outline_goes_round_the_whole_speed_box(self):
+        outline = """(() => {
+            const style = getComputedStyle(document.querySelector("[name=speed]:checked + span"), "::before");
+            return [style.outlineStyle, style.outlineWidth, style.width === getComputedStyle(document.querySelector(".speed")).width];
+        })()"""
+        self.browser("click", "[name=speed][value='0.35']")
+        self.assertNotEqual(self.page(outline)[0], "solid")
+        self.page("document.getElementById('speedometer').focus()")
+        self.press(TAB)
+        self.release(TAB)
+        self.assertEqual(self.page("document.activeElement.value"), "0.35")
+        self.assertEqual(self.page(outline), ["solid", "3px", True])
 
     @staticmethod
     def overlap(a, b):

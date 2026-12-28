@@ -39,6 +39,7 @@ to the phone.
 | To do this | Touch | Keyboard |
 | --- | --- | --- |
 | Drive | Driving pad (a wheel in the middle): tap or hold an arrow, or slide any way | W A S D, or E for forward |
+| Choose how fast it drives | **Slow**, **Mid** or **Fast**, in the **Speed** box under **Driving**. It starts on **Slow** | Tab to the box, then the arrow keys |
 | See how fast you're going | The number by **Driving** shows your speed. Tap it to swap between kph and mph. **Back** means you're going backwards | |
 | Stop at once | Let go | Space or Escape, or let go |
 | Turn the camera | Camera pad (a camera in the middle), or swipe on the picture | Arrow keys |

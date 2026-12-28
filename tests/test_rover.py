@@ -751,8 +751,8 @@ class WebTest(unittest.TestCase):
             self.cookie = cookie
             for path in ("/state", "/frame?after=0", "/faces", "/faces/photo?id=x", "/nothing"):
                 self.assertEqual(self.call("GET", path)[0], 401, path)
-            for path in ("/drive", "/look", "/say", "/guide", "/auto-stop", "/reset-map", "/turn-off", "/faces",
-                         "/faces/remove", "/faces/test", "/faces/watch", "/faces/follow", "/pin/"):
+            for path in ("/drive", "/look", "/say", "/guide", "/auto-stop", "/reset-map", "/turn-off", "/sleep", "/wake",
+                         "/faces", "/faces/remove", "/faces/test", "/faces/watch", "/faces/follow", "/pin/"):
                 self.assertEqual(self.call("POST", path, "{}")[0], 401, path)
             self.assertEqual(self.call("GET", "/")[0], 200)  # The page itself, to type the PIN on.
         self.assertEqual(self.rover._wanted_drive, STOPPED)

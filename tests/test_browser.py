@@ -16,6 +16,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from rover import simulator
 from rover.pin import Pin
@@ -651,6 +652,194 @@ class BrowserTest(unittest.TestCase):
         with self.assertLogs("rover", "ERROR"):
             distance[0] = OSError("bad echo")
             self.wait_for(lambda: "bad echo" in self.page(notice))
+
+    # --- Sleeping -----------------------------------------------------------
+
+    def shown(self, id):
+        return self.page("document.getElementById({!r}).offsetParent !== null || "
+                         "getComputedStyle(document.getElementById({!r})).display !== 'none'".format(id, id))
+
+    def is_on_top(self, id):
+        """Would a tap in the middle of it reach it?"""
+        return self.page("""(() => {{
+            const it = document.getElementById({!r}), box = it.getBoundingClientRect();
+            return it.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+        }})()""".format(id))
+
+    def is_asleep(self):
+        return self.rover.state()["sleep"] == "asleep"
+
+    def wake(self):
+        self.wait_for(lambda: self.is_on_top("wake"))
+        self.browser("click", "#wake")
+        self.wait_for(lambda: self.rover.state()["sleep"] == "awake")
+        self.wait_for(lambda: not self.shown("asleep"))
+
+    def test_sleep_button_and_wake_up_button(self):
+        self.page("""{
+            const send = window.fetch;
+            window.asked = [];
+            window.fetch = (path, options) => { asked.push(path.split("?")[0]); return send(path, options); };
+        }""")
+        self.assertFalse(self.shown("asleep"))
+        self.browser("click", "#sleep")
+        self.wait_for(lambda: self.shown("asleep"))
+        self.assertTrue(self.is_asleep())
+        self.assertIn("76%", self.page("document.getElementById('asleepBattery').textContent"))
+        for hidden in ("drive", "look", "text", "faces"):  # Dimmed, and out of reach.
+            self.assertFalse(self.is_on_top(hidden), hidden)
+        self.assertEqual(self.page("document.getElementById('notice').textContent"), "Practice robot")
+
+        time.sleep(0.3)  # For a picture that was already on its way.
+        self.page("asked.length = 0")
+        look = self.rover._wanted_look
+        self.press(W, LEFT, SPACE, ("Enter", "Enter"))  # Nothing but the button wakes it.
+        time.sleep(2.2)
+        self.release(W, LEFT, SPACE, ("Enter", "Enter"))
+        asked = self.page("asked")
+        self.assertEqual(set(asked), {"/state"})  # No pictures, and about once a second.
+        self.assertTrue(1 <= len(asked) <= 4, asked)
+        self.assertTrue(self.is_asleep())
+        self.assertEqual((self.told, self.rover._wanted_look, self.wheels()), ([], look, (0, 0)))
+
+        self.browser("click", "#asleepOff")  # Turning off is still possible.
+        self.assertTrue(self.is_on_top("turnOff"))
+        self.browser("click", "#keepOn")
+
+        self.page("location.reload()")  # Loading the page again doesn't wake it.
+        self.wait_for(lambda: self.page("document.readyState") == "complete" and self.shown("asleep"))
+        self.assertTrue(self.is_asleep())
+
+        self.wake()
+        self.wait_for(lambda: self.page("!document.body.classList.contains('stale')"))
+        self.assertEqual((self.told, self.wheels()), ([], (0, 0)))  # That press did nothing else.
+        self.press(W)
+        self.assert_drives()
+        self.release(W)
+        self.assert_stops()
+
+    def test_a_quick_second_tap_on_wake_up_does_nothing_else(self):
+        self.rover.distance = None  # So that waking up takes no time.
+        self.rover.sleep()
+        self.wait_for(lambda: self.is_on_top("wake"))
+        self.browser("click", "#wake")
+        woken = time.monotonic()
+        self.wait_for(lambda: not self.is_asleep())
+        while time.monotonic() - woken < 0.4:  # The page behind stays covered for a moment.
+            self.assertFalse(self.is_on_top("picture"))
+            self.assertFalse(self.is_on_top("drive"))
+        self.wait_for(lambda: not self.shown("asleep"))
+        self.assertTrue(self.is_on_top("drive"))
+        self.assertEqual(self.told, [])
+
+    def test_finger_and_key_held_through_a_sleep_must_press_again(self):
+        def through_a_sleep(drives=True):
+            if drives:
+                self.assert_drives()
+            self.rover.sleep()  # As if from another page.
+            self.wait_for(lambda: self.shown("asleep"))
+            self.wait_for(lambda: self.wheels() == (0, 0))
+            self.rover.wake(self.rover.state()["sleep_number"])
+            self.wait_for(lambda: not self.shown("asleep"))
+            self.told.clear()
+
+        self.browser("touch", "#drive", 0, 0.7)
+        through_a_sleep()
+        self.browser("slide", "#drive", 0, 0.9)
+        self.assert_stops()
+        self.assertEqual(self.told, [])
+        self.browser("lift")
+        self.browser("touch", "#drive", 0, 0.7)
+        self.assert_drives()
+        self.browser("lift")
+        self.assert_stops()
+
+        self.press(W)
+        through_a_sleep()
+        self.browser("press", *W, True)
+        self.assert_stops()
+        self.assertEqual(self.told, [])
+        self.release(W)
+
+        for name, begin, move, end in (
+                ("key", lambda: self.press(LEFT), lambda: self.browser("press", *LEFT, True), lambda: self.release(LEFT)),
+                ("swipe", lambda: self.browser("touch", "#picture"), lambda: self.browser("slide", "#picture", 0.5, 0.2),
+                 lambda: self.browser("lift"))):
+            with self.subTest("turning the camera", by=name):
+                begin()
+                through_a_sleep(drives=False)
+                look = self.rover._wanted_look
+                move()
+                time.sleep(0.4)
+                self.assertEqual(self.rover._wanted_look, look)
+                end()
+
+    def test_falls_asleep_by_itself_after_a_warning(self):
+        with mock.patch("rover.robot.SLEEP_AFTER", 2.0), mock.patch("rover.robot.SLEEP_WARNING", 1.2):
+            self.rover.touched()
+            self.wait_for(lambda: self.shown("sleepy"))
+            self.assertFalse(self.is_asleep())
+            self.browser("click", "#map")  # Touching the page keeps it awake.
+            self.wait_for(lambda: not self.shown("sleepy"), 0.8)
+            self.wait_for(lambda: self.shown("sleepy"))
+            self.assertIn("Going to sleep soon", self.page("document.getElementById('sleepy').textContent"))
+            self.wait_for(lambda: self.shown("asleep"))
+            self.assertFalse(self.shown("sleepy"))
+            self.assertTrue(self.is_asleep())
+        self.wake()
+
+    def test_stays_awake_while_someone_is_using_the_page(self):
+        def assert_awake(do=lambda: None):
+            end = time.monotonic() + 2.4
+            while time.monotonic() < end:
+                do()
+                time.sleep(0.2)
+                self.assertFalse(self.is_asleep())
+
+        with mock.patch("rover.robot.SLEEP_AFTER", 1.2), mock.patch("rover.robot.SLEEP_WARNING", 0.4):
+            for name, begin, do, end in (
+                    ("a finger anywhere", lambda: self.browser("touch", "#map"), lambda: None, lambda: self.browser("lift")),
+                    ("a held key", lambda: self.press(W), lambda: None, lambda: self.release(W)),
+                    ("a finger in the middle of the pad", lambda: self.browser("touch", "#drive"), lambda: None,
+                     lambda: self.browser("lift")),
+                    ("typing", lambda: self.browser("click", "#text"),
+                     lambda: (self.press(("KeyA", "a")), self.release(("KeyA", "a"))), lambda: None),
+                    ("choosing a photo", lambda: self.page(
+                        "document.getElementById('photos').dispatchEvent(new Event('click'))"), lambda: None,
+                     lambda: self.page("document.getElementById('photos').dispatchEvent(new Event('cancel'))"))):
+                with self.subTest(name):
+                    begin()
+                    assert_awake(do)
+                    end()
+            self.wait_for(self.is_asleep, 3)  # Once nobody does, it does.
+        self.wake()
+
+    def test_stays_awake_while_a_person_is_being_added(self):
+        learning = threading.Event()
+
+        def slowly(engine, photo):
+            learning.set()
+            time.sleep(2.5)
+            return [1.0], photo
+
+        with mock.patch.object(simulator.PretendFaces, "learn", slowly), mock.patch("rover.robot.SLEEP_AFTER", 1.2):
+            self.browser("click", "#faces")
+            self.page("""(async () => {
+                const canvas = document.createElement("canvas"), files = new DataTransfer();
+                canvas.width = canvas.height = 20;
+                files.items.add(new File([await new Promise(done => canvas.toBlob(done))], "ada.png", { type: "image/png" }));
+                document.getElementById("photos").files = files.files;
+                document.getElementById("name").value = "Ada";
+                document.getElementById("save").click();
+            })()""")
+            self.assertTrue(learning.wait(3))
+            while not self.rover.greeter.people():
+                self.assertFalse(self.is_asleep())
+                time.sleep(0.1)
+            self.wait_for(lambda: self.shown("asleep"))  # The open panel doesn't keep it awake.
+            self.assertTrue(self.is_on_top("wake"))
+        self.wake()
+        self.assertTrue(self.shown("panel"))  # And it is still there afterwards.
 
 
 if __name__ == "__main__":

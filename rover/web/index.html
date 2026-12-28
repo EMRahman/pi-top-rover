@@ -40,6 +40,7 @@ a, button, input, label { touch-action: manipulation; } /* No double-tap zoom. *
   -webkit-user-select: text; user-select: text;
 }
 .box::placeholder { color: var(--soft); opacity: 1; }
+.box:placeholder-shown { text-overflow: ellipsis; }
 .pill { height: 44px; padding: 0 20px; border-radius: 22px; background: var(--paper); color: var(--ink); white-space: nowrap; }
 
 #battery { flex: none; height: 44px; padding: 0; background: none; color: inherit; display: flex; align-items: center; gap: 6px; font-variant-numeric: tabular-nums; }
@@ -52,6 +53,12 @@ a, button, input, label { touch-action: manipulation; } /* No double-tap zoom. *
 #battery.low b { background: #ffc62e; }
 #battery.empty { color: #ff5a4d; }
 #battery.empty b { background: #ff5a4d; }
+#sleep { flex: none; display: flex; align-items: center; gap: 7px; padding: 0 14px; background: var(--raised); color: var(--paper); }
+#sleep svg { width: 20px; height: 20px; fill: currentColor; }
+@media (max-width: 700px), (max-height: 500px) { /* On a phone there is only room for the moon. */
+  #sleep { padding: 0 12px; }
+  #sleep span { display: none; }
+}
 
 /* What the robot sees */
 .view { grid-area: view; position: relative; min-height: 0; }
@@ -119,22 +126,29 @@ a, button, input, label { touch-action: manipulation; } /* No double-tap zoom. *
 }
 #shoot svg { display: block; fill: var(--paper); }
 
-#panel, #lock, #photo, #power {
+#panel, #lock, #photo, #power, #asleep {
   position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 1; overflow-y: auto; touch-action: pan-y;
   -webkit-overflow-scrolling: touch; background: var(--shell);
   padding: calc(12px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
 }
-#panel[hidden], #lock[hidden], #photo[hidden], #power[hidden] { display: none; }
-#photo, #power { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; }
+#panel[hidden], #lock[hidden], #photo[hidden], #power[hidden], #asleep[hidden] { display: none; }
+#photo, #power, #asleep { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; }
 #photo img { min-height: 0; max-width: 100%; object-fit: contain; border-radius: 14px; -webkit-touch-callout: default; -webkit-user-select: auto; user-select: auto; }
 #photo a { display: grid; place-items: center; text-decoration: none; }
+#asleep { background: #17181ce6; outline: none; }
+#wake { height: 96px; padding: 0 44px; border-radius: 48px; background: #ffc62e; color: var(--ink); font-size: 30px; }
+#wake:disabled { opacity: .6; }
+#sleepy {
+  position: fixed; left: 12px; right: 12px; top: 40%; z-index: 1; margin: auto; width: fit-content; padding: 12px 20px;
+  border-radius: 14px; background: #ffc62e; color: var(--ink); text-align: center; pointer-events: none;
+}
 #lock { z-index: 2; display: grid; place-content: center; gap: 14px; text-align: center; }
 #pin { width: 100%; height: 60px; font-size: 28px; letter-spacing: .2em; text-align: center; }
 #panel > * { max-width: 620px; margin: 0 auto 20px; }
 #panel header { display: flex; align-items: center; justify-content: space-between; }
 h2 { font-size: 26px; line-height: 1.1; }
 h3 { font-size: 18px; }
-#panel p, #lock p, #photo p, #power p { color: var(--soft); font-weight: 500; }
+#panel p, #lock p, #photo p, #power p, #asleep p { color: var(--soft); font-weight: 500; }
 #people { list-style: none; padding: 0; display: grid; gap: 10px; }
 #people li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px; border-radius: 18px; background: var(--raised); }
 #people img { width: 56px; height: 56px; border-radius: 14px; object-fit: cover; background: var(--shell); }
@@ -150,7 +164,7 @@ h3 { font-size: 18px; }
 #photos::-webkit-file-upload-button { font: inherit; border: 0; height: 44px; padding: 0 18px; margin-right: 12px; border-radius: 22px; background: var(--raised); color: var(--paper); }
 .row { display: flex; gap: 10px; }
 #turnOff { background: #ff5a4d; }
-.row .plain { background: none; color: var(--paper); }
+.row .plain, #asleep .plain { background: none; color: var(--paper); }
 [hidden] { display: none; }
 
 /* The two grips */
@@ -222,6 +236,8 @@ h3 { font-size: 18px; }
 
 <form id="say">
   <button id="battery" type="button" hidden><i><b></b></i><span></span></button>
+  <button class="pill" id="sleep" type="button" aria-label="Put the robot to sleep">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.5 14.5A9 9 0 0 1 9.5 3.5a9 9 0 1 0 11 11z"/></svg><span>Sleep</span></button>
   <label class="hidden" for="text">What the robot should say</label>
   <input class="box" id="text" maxlength="200" autocomplete="off" enterkeyhint="send" placeholder="Make the robot say…">
   <button class="pill">Say it</button>
@@ -305,12 +321,22 @@ h3 { font-size: 18px; }
   <div class="row"><a class="pill" id="savePhoto">Save</a><button class="pill plain" id="closePhoto" type="button">Done</button></div>
 </section>
 
+<section id="asleep" role="dialog" aria-modal="true" aria-labelledby="asleepTitle" tabindex="-1" hidden>
+  <h2 id="asleepTitle"></h2>
+  <button id="wake" type="button">Wake up</button>
+  <p id="asleepBattery"></p>
+  <button class="pill plain" id="asleepOff" type="button">Turn off…</button>
+  <p id="asleepNotice" role="status"></p>
+</section>
+
 <section id="power" aria-label="Turn off" hidden>
   <h2>Turn off the robot?</h2>
   <p id="powerLevel"></p>
   <p>To start it again, press the power button on the pi-top.</p>
   <div class="row"><button class="pill" id="turnOff" type="button">Turn off</button><button class="pill plain" id="keepOn" type="button">Cancel</button></div>
 </section>
+
+<p id="sleepy" role="alert" hidden>Going to sleep soon. Touch the page to stay awake.</p>
 
 <form id="lock" aria-label="PIN" hidden>
   <h2>Type the robot's PIN</h2>
@@ -379,7 +405,9 @@ const NOTICE_ORDER = [
 ];
 function notice(name, text) {
   notices[name] = text || "";
-  $("notice").textContent = NOTICE_ORDER.map(key => notices[key]).find(Boolean) || "";
+  const first = names => names.map(key => notices[key]).find(Boolean) || "";
+  $("notice").textContent = first(NOTICE_ORDER);
+  $("asleepNotice").textContent = first(["offline", "power", "battery"]);
 }
 const timers = {};
 function flash(text, name = "say") {
@@ -392,6 +420,7 @@ function flash(text, name = "say") {
 function showBattery(battery, problem) {
   const box = $("battery");
   box.hidden = !battery;
+  if (!battery) $("asleepBattery").textContent = "";
   if (!battery) {
     notice("battery", problem && "Can't read the battery: " + problem);
     return;
@@ -403,13 +432,15 @@ function showBattery(battery, problem) {
   box.classList.toggle("low", low);
   box.classList.toggle("empty", empty);
   box.setAttribute("aria-label", `Robot battery ${percent}%${charging ? ", charging" : ""}. Turn off…`);
-  $("powerLevel").textContent = `The battery is at ${percent}%${charging ? " and charging" : ""}.`;
+  $("powerLevel").textContent = $("asleepBattery").textContent = `The battery is at ${percent}%${charging ? " and charging" : ""}.`;
   notice("battery", problem ? "Can't read the battery: " + problem : empty && `The robot's battery is very low (${percent}%). Charge it now.`);
 }
 
 /* ---- Turning the whole robot off: tap the battery, then say yes ---- */
 let turnedOff = false;
-$("battery").addEventListener("click", () => { letGo(); $("power").hidden = false; $("keepOn").focus(); });
+for (const id of ["battery", "asleepOff"]) {
+  $(id).addEventListener("click", () => { letGo(); $("power").hidden = false; $("keepOn").focus(); });
+}
 $("keepOn").addEventListener("click", () => { $("power").hidden = true; });
 $("turnOff").addEventListener("click", async () => {
   $("turnOff").disabled = true;
@@ -420,6 +451,62 @@ $("turnOff").addEventListener("click", async () => {
   } catch (error) { flash(error.message, "power"); }
   $("turnOff").disabled = false;
   $("power").hidden = true;
+});
+
+/* ---- Is somebody using the page? The robot goes to sleep when nobody has for a while.
+   follow() passes this on. A finger or key that is held down counts all the time. ---- */
+let touched = false, fingers = 0, mouse = 0, choosing = false;
+for (const type of ["pointerdown", "pointerup", "keydown", "input", "change"]) {
+  addEventListener(type, () => { touched = true; }, true);
+}
+for (const type of ["touchstart", "touchend", "touchcancel"]) {
+  addEventListener(type, event => { fingers = event.touches.length; }, { capture: true, passive: true });
+}
+for (const type of ["pointerdown", "pointermove", "pointerup"]) {
+  addEventListener(type, event => { if (event.pointerType === "mouse") mouse = event.buttons; }, true);
+}
+addEventListener("blur", () => { fingers = mouse = 0; });
+// While someone picks a photo, the page can't see what they press.
+for (const type of ["pointerdown", "keydown"]) addEventListener(type, () => { choosing = false; }, true);
+$("photos").addEventListener("click", () => { choosing = true; });
+for (const type of ["change", "cancel"]) $("photos").addEventListener(type, () => { choosing = false; });
+const inUse = () => Boolean(touched || fingers || mouse || going || turning || held.size || choosing || $("save").disabled);
+
+/* ---- Sleeping: the page dims, and only its Wake up button wakes the robot ---- */
+let sleeping = "awake", sleepNumber = 0, wokeAt = -1e9; // Or "asleep", or "waking" until the wheels may move.
+function showSleep(how, number) {
+  sleepNumber = number;
+  // A quick second tap on Wake up must not land on whatever is behind it.
+  if (how === "awake" && sleeping !== "awake" && performance.now() - wokeAt < 600) how = "waking";
+  if (how === sleeping) return;
+  const before = sleeping;
+  sleeping = how;
+  pictureAt = performance.now();
+  if (how === "asleep") { // An old picture must never look like a live one.
+    picture.getContext("2d").clearRect(0, 0, picture.width, picture.height);
+    painted = false;
+  }
+  $("asleepTitle").textContent = how === "waking" ? "Waking up…" : "The robot is asleep";
+  $("wake").hidden = how === "waking";
+  $("asleep").hidden = how === "awake";
+  for (const part of document.querySelectorAll("#say, main, .grip, #panel, #photo")) part.inert = how !== "awake";
+  if (before !== "awake") return;
+  letGo();
+  swipe = null;
+  if ($("power").hidden) $("asleep").focus(); // Not the button, or typing a space would press it.
+}
+$("sleep").addEventListener("click", async () => {
+  letGo();
+  try { await send("/sleep", {}, 8000); } catch (error) { flash(error.message, "power"); }
+});
+$("wake").addEventListener("click", async () => {
+  $("wake").disabled = true;
+  try {
+    await send("/wake", { sleep: sleepNumber });
+    wokeAt = performance.now();
+    showSleep("waking", sleepNumber);
+  } catch (error) { flash(error.message, "power"); }
+  $("wake").disabled = false;
 });
 
 /* ---- A pad: press an arrow, or slide a finger in any direction.
@@ -482,6 +569,10 @@ async function sendDrive(ms = 1000) {
   const mine = press, to = going || { x: 0, y: 0 };
   try {
     const reply = await post("/drive", { ...to, speed: speed(), client, seq: sequence++, press }, ms);
+    if (reply.status === 503 && going && press === mine) { // It is asleep.
+      letGo();
+      flash((await reply.json()).error, "press");
+    }
     if (!reply.ok) return false;
     if ((await reply.json()).timed_out && going && press === mine) {
       letGo();
@@ -624,7 +715,7 @@ addEventListener("keydown", event => {
     if (held.size) letGo(); // A Mac doesn't say when a key is let go while Cmd is down.
     return;
   }
-  if (locked || !$("panel").hidden || !$("photo").hidden || !$("power").hidden || isBox(event.target)) return;
+  if (locked || sleeping !== "awake" || !$("panel").hidden || !$("photo").hidden || !$("power").hidden || isBox(event.target)) return;
   const key = meaning(event), looking = key.startsWith("Arrow");
   if (looking && event.target.name === "speed") return;
   if (key === "c") return setAim(0, 0);
@@ -992,7 +1083,7 @@ async function watch() {
   const paint = picture.getContext("2d");
   let shown = 0;
   for (;;) {
-    if (document.hidden || locked) { await sleep(300); continue; }
+    if (document.hidden || locked || sleeping === "asleep") { await sleep(300); continue; }
     try {
       const reply = await request("/frame?after=" + shown);
       if (reply.status !== 200) { await sleep(200); continue; }
@@ -1000,6 +1091,7 @@ async function watch() {
       try {
         const image = new Image();
         await new Promise((done, fail) => { image.onload = done; image.onerror = fail; image.src = url; });
+        if (sleeping === "asleep") continue;
         if (picture.width !== image.width || picture.height !== image.height) {
           picture.width = image.width; picture.height = image.height;
         }
@@ -1087,8 +1179,10 @@ async function follow() {
   let misses = 0;
   for (;;) {
     if (document.hidden || locked) { await sleep(300); continue; }
+    const used = inUse();
+    touched = false;
     try {
-      const reply = await request(`/state?trail_id=${trailId}&from=${trail.length}&objects=${objectsId}`, {}, 2000);
+      const reply = await request(`/state?trail_id=${trailId}&from=${trail.length}&objects=${objectsId}${used ? "&touched=1" : ""}`, {}, 2000);
       const state = await reply.json();
       turnedOff = state.turning_off;
       misses = 0;
@@ -1098,8 +1192,10 @@ async function follow() {
       blocked = state.blocked;
       pose = state.pose; limits = state.limits;
       if (performance.now() - touchedLook > 1000) aim = { pan: state.look[0], tilt: state.look[1] };
+      showSleep(turnedOff ? "awake" : state.sleep, state.sleep_number);
+      $("sleepy").hidden = !state.sleepy;
       const { problems } = state;
-      const frozen = performance.now() - pictureAt > 2000;
+      const frozen = sleeping === "awake" && performance.now() - pictureAt > 2000;
       notice("offline", turnedOff && "The robot is turning off…");
       showBattery(state.battery, problems.battery);
       showDistance(state.distance);
@@ -1131,7 +1227,9 @@ async function follow() {
       $("look").classList.toggle("off", !!problems.pan_tilt);
       drawMap();
     } catch {
+      touched = touched || used;
       if (!locked && ++misses > 1) {
+        $("sleepy").hidden = true;
         notice("offline", turnedOff ? "The robot is off. Press the power button on the pi-top to start it again." : "Lost the robot. It stops by itself. Reconnecting…");
         showDistance(null);
         canSee = false;
@@ -1139,7 +1237,8 @@ async function follow() {
         document.body.classList.add("stale");
       }
     }
-    await sleep(120);
+    // Asleep, there is little to ask about. But notice Wake up at once.
+    for (let waits = 0; waits < (sleeping === "asleep" ? 8 : 1); waits++) await sleep(120);
   }
 }
 drawMap();

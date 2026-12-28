@@ -29,8 +29,8 @@ python3 -m rover
 ```
 
 Open the address it prints on a phone or tablet on the same Wi-Fi, and type the PIN
-it prints. For face recognition and starting with the Pi, see the
-[guide](docs/GUIDE.md).
+it prints. To see the PIN again, run `python3 -m rover.pin` in the same folder. For face
+recognition and starting with the Pi, see the [guide](docs/GUIDE.md).
 
 No robot? Run `python3 -m rover --dry-run` on your computer.
 
@@ -63,7 +63,8 @@ Keep to these rules:
 - Before the motors first run, have me lift the wheels off the floor. Don't drive the
   robot yourself unless I ask.
 - Never open, copy or show anything in the data folder. It holds faces and the PIN.
-  Tell me how to read the PIN myself, and don't repeat it if it appears in a log.
+  When I need the PIN, tell me to run python3 -m rover.pin myself, in the robot's
+  folder. Don't run it for me, and don't repeat the PIN if you see it in an old log.
 - Don't make the robot reachable from the internet.
 - Don't change the code unless I ask.
 ```

@@ -5,7 +5,12 @@ import http.client
 import importlib.util
 import json
 import math
+import os
+import shutil
+import signal
+import socket
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -953,6 +958,135 @@ class PinTest(unittest.TestCase):
             self.file.write_text(bad)
             with self.assertRaises(SystemExit, msg=bad):
                 Pin(self.file)
+
+
+class PinPrivacyTest(unittest.TestCase):
+    """Runs a copy of the program in a temporary folder, so it never sees a real PIN."""
+
+    PIN, KEY = "90817263", "5ec2e7" * 8
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        shutil.copytree(Path(__file__).resolve().parent.parent / "rover", self.folder / "rover",
+                        ignore=shutil.ignore_patterns("__pycache__"))
+        self.data = self.folder / "data"
+        self.file = self.data / "pin.json"
+        self.env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+
+    def save(self, text=None):
+        self.data.mkdir()
+        self.file.write_text(text or json.dumps({"pin": self.PIN, "key": self.KEY}))
+
+    def show_pin(self):
+        done = subprocess.run([sys.executable, "-m", "rover.pin"], cwd=self.folder, env=self.env, timeout=20,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        self.assertNotIn(self.KEY, done.stdout + done.stderr)
+        self.assertNotIn("Traceback", done.stderr)
+        return done
+
+    def start(self, out):
+        """Start the practice robot, and wait until its page answers."""
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            self.port = probe.getsockname()[1]
+        program = subprocess.Popen(
+            [sys.executable, "-m", "rover", "--dry-run", "--host", "127.0.0.1", "--port", str(self.port)],
+            cwd=self.folder, env=self.env, stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+        self.addCleanup(program.wait, 10)
+        self.addCleanup(program.kill)
+        for _ in range(200):
+            try:
+                self.assertEqual(self.ask("GET", "/")[0], 200)
+                return program
+            except ConnectionRefusedError:
+                self.assertIsNone(program.poll(), "the program ended early")
+                time.sleep(0.05)
+        self.fail("the program didn't start")
+
+    def ask(self, method, path, body=None, cookie=""):
+        connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            connection.request(method, path, body, {"Cookie": cookie})
+            reply = connection.getresponse()
+            reply.read()
+            return reply.status, reply.getheader("Set-Cookie")
+        finally:
+            connection.close()
+
+    def finish(self, program):
+        program.send_signal(signal.SIGINT)
+        self.assertEqual(program.wait(10), 0)
+
+    def test_log_never_shows_the_pin(self):
+        self.save()
+        log = self.folder / "log"
+        with log.open("wb") as out:
+            program = self.start(out)
+            self.assertEqual(self.ask("POST", "/pin", '{"pin": "1234"}')[0], 403)
+            status, cookie = self.ask("POST", "/pin", json.dumps({"pin": self.PIN}))
+            self.assertEqual(status, 200)
+            cookie = cookie.split(";")[0]
+            self.assertEqual(self.ask("GET", "/state", cookie=cookie)[0], 200)
+            self.assertEqual(self.ask("POST", "/say", "not json", cookie)[0], 400)
+            self.finish(program)
+        text = log.read_text()
+        self.assertIn("http://127.0.0.1:{}".format(self.port), text)
+        self.assertIn("python3 -m rover.pin", text)
+        for secret in (self.PIN, self.KEY, cookie.partition("=")[2]):
+            self.assertNotIn(secret, text)
+
+    def test_terminal_shows_the_pin_but_not_the_key(self):
+        import pty  # Not on Windows.
+        self.save()
+        ours, theirs = pty.openpty()
+        self.addCleanup(os.close, ours)
+        try:
+            program = self.start(theirs)
+            self.finish(program)
+            text = os.read(ours, 65536).decode()
+        finally:
+            os.close(theirs)
+        self.assertIn("The PIN is:  " + self.PIN, text)
+        self.assertNotIn(self.KEY, text)
+
+    def test_command_prints_only_the_pin(self):
+        self.save()
+        done = self.show_pin()
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, self.PIN + "\n", ""))
+
+    def test_command_never_makes_a_pin(self):
+        for folder_exists in (False, True):
+            if folder_exists:
+                self.data.mkdir()
+            done = self.show_pin()
+            self.assertNotEqual(done.returncode, 0)
+            self.assertEqual(done.stdout, "")
+            self.assertIn("Start the robot's program first", done.stderr)
+            self.assertEqual(self.data.exists(), folder_exists)
+            self.assertFalse(self.file.exists())
+
+    def test_command_explains_a_damaged_file(self):
+        self.save("x")
+        for bad in ('{"pin": "%s", "key": "%s"' % (self.PIN, self.KEY),
+                    '{"pin": "%s", "key": "%sz"}' % (self.PIN, self.KEY),
+                    '{"pin": "%sx", "key": "%s"}' % (self.PIN, self.KEY)):
+            self.file.write_text(bad)
+            done = self.show_pin()
+            self.assertNotEqual(done.returncode, 0)
+            self.assertIn("is damaged", done.stderr)
+            self.assertNotIn(self.PIN, done.stdout + done.stderr)
+            self.assertEqual(self.file.read_text(), bad)
+
+    @unittest.skipIf(getattr(os, "geteuid", int)() == 0, "root can read every file")
+    def test_command_explains_a_file_it_may_not_read(self):
+        self.save()
+        self.file.chmod(0)
+        done = self.show_pin()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("same user", done.stderr)
+        self.assertEqual(done.stdout, "")
 
 
 class PretendEngine:

@@ -41,6 +41,10 @@ ssh pi@pi-top.local 'systemctl --user daemon-reload && systemctl --user restart 
 ssh pi@pi-top.local 'journalctl _SYSTEMD_USER_UNIT=rover.service -n 30'
 ```
 
+The log doesn't show the PIN. To see it, the user runs `python3 -m rover.pin` in
+`~/pi-top-rover` on the Pi. Agents: don't run that for them. Logs from older versions may
+still show the PIN, so don't repeat it.
+
 To run it by hand instead, `systemctl --user stop rover` first, then
 `cd pi-top-rover && python3 -m rover`. Start the service again afterwards.
 
@@ -59,6 +63,8 @@ auto-stop on the floor, away from stairs.
 
 - **Never commit `data/`.** It holds face prints, photos and the PIN, and this
   repository is public. Don't print or copy its contents elsewhere either.
+- **Never put the PIN, its key or the cookie in a log or an error message.** `main()` in
+  `server.py` prints the PIN only in a terminal, because people share logs.
 - **The motors must always stop** when the finger lifts, the connection drops, a part
   fails or the program ends. The tests cover this; don't loosen them.
 - **A stop is always obeyed, and a press that has timed out stays over.** Each press has

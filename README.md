@@ -1,4 +1,4 @@
-![The rover, and the page that drives it on a laptop and a phone: live video with distance lines, a map, and pads for driving and turning the camera](docs/splash.jpg)
+![The rover, and the page that drives it on a tablet and a phone: live video with distance lines, a map, and pads for driving and turning the camera](docs/splash.jpg)
 
 # pi-top rover
 

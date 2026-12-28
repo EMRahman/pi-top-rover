@@ -63,6 +63,8 @@ To run it by hand instead, `systemctl --user stop rover` first, then
 - `--delete` removes anything on the rover that isn't here, so old files don't linger.
   Keep `--exclude /data`: that folder exists only on the rover and has no other copy.
 - Check the folder name before running it. Pointed at another folder, it empties it.
+- To see what it would change first, use `-avn` in place of `-av`. It copies nothing, and lines
+  starting with `deleting` show what would be removed.
 - Two copies can't run at once. The second one stops before it touches the motors,
   because it can't have port 8080. Keep it that way.
 

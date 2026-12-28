@@ -38,13 +38,14 @@ to the phone.
 
 | To do this | Touch | Keyboard |
 | --- | --- | --- |
-| Drive | Driving pad (a wheel in the middle): tap or hold an arrow, or slide any way | W A S D |
+| Drive | Driving pad (a wheel in the middle): tap or hold an arrow, or slide any way | W A S D, or E for forward |
 | See how fast you're going | The number by **Driving** shows your speed. Tap it to swap between kph and mph. **Back** means you're going backwards | |
 | Stop at once | Let go | Space or Escape, or let go |
 | Turn the camera | Camera pad (a camera in the middle), or swipe on the picture | Arrow keys |
 | See the camera's angle | Scales on the picture: sideways along the bottom, up and down at the edge next to the **Camera** section. The ends show how far it can go | |
 | Camera straight ahead | Tap the middle of the Camera pad | C |
 | Put driving on the other side | **Swap sides**, at the top of the **Camera** section | |
+| See the keys, or make the arrow keys drive | | **Keys**, above the picture |
 | Refuse to drive into things | **Auto-stop**, on by default | |
 | Show or hide the path lines | **Lines** | |
 | See who's there | **Who's there?** looks once, greets anyone it knows, and shows how sure it is | |
@@ -75,9 +76,23 @@ moment to wake up again.
 The motors stop when you let go. They also stop within about a second if the
 tablet loses its connection. When it comes back, let go and press again to drive on.
 
+The keys in the table are how it starts. If you would rather drive with the arrow keys,
+press **Keys** and choose **Arrows drive, letters turn the camera**. Then the arrow keys
+drive, and the letters turn the camera: W or E for up, S for down, A for left and D for right.
+C, Space and Escape do the same as before. Each computer remembers its own choice.
+**Keys** also shows what every key does. The keys don't move the robot while that page is
+open, and if it is moving when you press **Keys**, it stops: let go, then press again. A phone
+or tablet with only a touchscreen doesn't show the **Keys** button.
+
+W and E do the same thing, so use whichever you like. If you hold both, the robot carries on
+until you let go of both.
+
+After you click **Slow**, **Mid** or **Fast**, the arrow keys go on driving, or turning the
+camera. If you got to them with the Tab key instead, the arrow keys change the speed.
+
 On a keyboard, the robot also stops if you click in a text box or on a slider, or press
 Ctrl, Alt or Cmd, while holding a key. Let go and press again to drive on. If your
-keyboard doesn't have the letters W, A, S and D, use the keys in the same places.
+keyboard doesn't have the letters W, E, A, S and D, use the keys in the same places.
 
 The map is worked out from how far the wheels have turned. They can slip, so the robot
 uses its gyroscope to feel how far it really turned, once it has learned which way round

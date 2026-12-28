@@ -123,6 +123,7 @@ a, button, input, label { touch-action: manipulation; } /* No double-tap zoom. *
   .tools .toggle::before { margin-right: 4px; }
 }
 .tools button:disabled { opacity: .6; }
+@media not all and (any-pointer: fine) { #openKeys { display: none; } } /* Only for touching: no keyboard. */
 #greet[aria-pressed=true], #followFace[aria-pressed=true] { background: var(--paper); color: var(--ink); }
 
 #shoot {
@@ -132,12 +133,12 @@ a, button, input, label { touch-action: manipulation; } /* No double-tap zoom. *
 .drive-left #shoot { right: auto; left: 10px; }
 #shoot svg { display: block; fill: var(--paper); }
 
-#panel, #lock, #photo, #power, #asleep {
+#panel, #keys, #lock, #photo, #power, #asleep {
   position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 1; overflow-y: auto; touch-action: pan-y;
   -webkit-overflow-scrolling: touch; background: var(--shell);
   padding: calc(12px + env(safe-area-inset-top)) calc(16px + env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
 }
-#panel[hidden], #lock[hidden], #photo[hidden], #power[hidden], #asleep[hidden] { display: none; }
+#panel[hidden], #keys[hidden], #lock[hidden], #photo[hidden], #power[hidden], #asleep[hidden] { display: none; }
 #photo, #power, #asleep { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center; }
 #photo img { min-height: 0; max-width: 100%; object-fit: contain; border-radius: 14px; -webkit-touch-callout: default; -webkit-user-select: auto; user-select: auto; }
 #photo a { display: grid; place-items: center; text-decoration: none; }
@@ -151,11 +152,11 @@ a, button, input, label { touch-action: manipulation; } /* No double-tap zoom. *
 #lock { z-index: 2; display: grid; place-content: center; align-content: safe center; gap: 14px; text-align: center; }
 #showPin { background: var(--raised); color: var(--paper); }
 #pin { width: 100%; height: 60px; font-size: 28px; letter-spacing: .2em; text-align: center; }
-#panel > * { max-width: 620px; margin: 0 auto 20px; }
-#panel header { display: flex; align-items: center; justify-content: space-between; }
+#panel > *, #keys > * { max-width: 620px; margin: 0 auto 20px; }
+#panel header, #keys header { display: flex; align-items: center; justify-content: space-between; }
 h2 { font-size: 26px; line-height: 1.1; }
 h3 { font-size: 18px; }
-#panel p, #lock p, #photo p, #power p, #asleep p { color: var(--soft); font-weight: 500; }
+#panel p, #keys p, #lock p, #photo p, #power p, #asleep p { color: var(--soft); font-weight: 500; }
 #people { list-style: none; padding: 0; display: grid; gap: 10px; }
 #people li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px; border-radius: 18px; background: var(--raised); }
 #people img { width: 56px; height: 56px; border-radius: 14px; object-fit: cover; background: var(--shell); }
@@ -169,6 +170,22 @@ h3 { font-size: 18px; }
 #photos { width: 100%; padding: 10px 0; color: var(--soft); }
 #photos::file-selector-button { font: inherit; border: 0; height: 44px; padding: 0 18px; margin-right: 12px; border-radius: 22px; background: var(--raised); color: var(--paper); }
 #photos::-webkit-file-upload-button { font: inherit; border: 0; height: 44px; padding: 0 18px; margin-right: 12px; border-radius: 22px; background: var(--raised); color: var(--paper); }
+#arrangement { display: grid; gap: 10px; padding: 0; border: 0; }
+#arrangement label { position: relative; }
+#arrangement input { position: absolute; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+#arrangement span { display: flex; align-items: center; min-height: 48px; padding: 8px 16px; border-radius: 18px; background: var(--raised); }
+#arrangement span::before { content: ""; flex: none; width: 12px; height: 12px; margin-right: 12px; border-radius: 50%; border: 2px solid currentColor; opacity: .6; }
+#arrangement input:checked + span { background: var(--paper); color: var(--ink); }
+#arrangement input:checked + span::before { background: #16a34a; border-color: #16a34a; opacity: 1; }
+#arrangement input:focus-visible + span { outline: 3px solid #ffc62e; outline-offset: 2px; }
+#keyList { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); align-items: start; gap: 10px; }
+#keyList section { padding: 14px 16px; border-radius: 18px; background: var(--look); }
+#keyList section:first-child { background: var(--drive); color: var(--ink); }
+#keyList h3 { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+#keyList svg { width: 1.2em; height: 1.2em; fill: currentColor; }
+#keyList div { display: flex; align-items: center; justify-content: space-between; min-height: 40px; }
+#keyList dd { display: flex; align-items: center; gap: 6px; }
+kbd { display: grid; place-items: center; min-width: 32px; height: 32px; padding: 0 9px; border-radius: 9px; background: var(--ink); color: var(--paper); font: inherit; }
 .row { display: flex; gap: 10px; }
 #turnOff { background: #ff5a4d; }
 .row .plain, #asleep .plain { background: none; color: var(--paper); }
@@ -333,6 +350,7 @@ try { if (localStorage.getItem("driving") === "left") document.documentElement.c
     <button class="pill toggle" id="greet" type="button" aria-pressed="false">Auto greet</button>
     <button class="pill toggle" id="followFace" type="button" aria-pressed="false">Follow face</button>
     <button class="pill" id="faces" type="button">Faces</button>
+    <button class="pill" id="openKeys" type="button">Keys</button>
   </div>
   <button id="shoot" type="button" aria-label="Take a photo">
     <svg viewBox="0 0 24 24"><path d="M9 4 7.4 6H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-3.4L15 4zm3 4.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zm0 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/></svg>
@@ -385,7 +403,7 @@ try { if (localStorage.getItem("driving") === "left") document.documentElement.c
   </div>
   <div><button class="pill blind" id="autoStop" type="button" aria-pressed="true" aria-label="Auto-stop is on, but it can't see"><span>Auto-stop</span> <small>can't see</small></button></div>
   </div>
-  <div class="pad" id="drive" role="group" aria-label="Drive the robot. On a keyboard, use W, A, S and D.">
+  <div class="pad" id="drive" role="group" aria-label="Drive the robot. On a keyboard, use W or E, A, S and D.">
     <svg viewBox="0 0 100 100"><path d="M50 8l11 14H39zM50 92l11-14H39zM8 50l14-11v22zM92 50l-14-11v22z"/></svg><i><svg aria-hidden="true"><use href="#wheel"/></svg></i>
   </div>
 </section>
@@ -404,6 +422,34 @@ try { if (localStorage.getItem("driving") === "left") document.documentElement.c
     <div class="row"><button class="pill" id="save">Save</button><button class="pill plain" id="cancel" type="button" hidden>Cancel</button></div>
     <p id="faceStatus" role="status"></p>
   </form>
+</section>
+
+<section id="keys" aria-label="Keys" hidden>
+  <header><h2>Keys</h2><button class="pill" id="keysDone" type="button">Done</button></header>
+  <p>If you have a keyboard, hold a key to move and let go to stop.</p>
+  <fieldset id="arrangement">
+    <legend class="hidden">What the keys do</legend>
+    <label><input type="radio" name="arrangement" value="letters" autocomplete="off" checked><span>Letters drive, arrows turn the camera</span></label>
+    <label><input type="radio" name="arrangement" value="arrows" autocomplete="off"><span>Arrows drive, letters turn the camera</span></label>
+  </fieldset>
+  <div id="keyList">
+    <section>
+      <h3><svg aria-hidden="true"><use href="#wheel"/></svg>Driving</h3>
+      <dl id="driveKeys">
+        <div><dt>Forward</dt><dd></dd></div><div><dt>Back</dt><dd></dd></div>
+        <div><dt>Turn left</dt><dd></dd></div><div><dt>Turn right</dt><dd></dd></div>
+      </dl>
+    </section>
+    <section>
+      <h3><svg aria-hidden="true"><use href="#camera"/></svg>Camera</h3>
+      <dl id="lookKeys">
+        <div><dt>Up</dt><dd></dd></div><div><dt>Down</dt><dd></dd></div>
+        <div><dt>Left</dt><dd></dd></div><div><dt>Right</dt><dd></dd></div>
+        <div><dt>Straight ahead</dt><dd><kbd>C</kbd></dd></div>
+      </dl>
+    </section>
+  </div>
+  <p>To stop everything at once, press Space or Escape.</p>
 </section>
 
 <section id="photo" aria-label="Photo" hidden>
@@ -602,7 +648,7 @@ function showSleep(how, number) {
   $("asleepTitle").textContent = how === "waking" ? "Waking up…" : "The robot is asleep";
   $("wake").hidden = how === "waking";
   $("asleep").hidden = how === "awake";
-  for (const part of document.querySelectorAll("#say, main, .grip, #panel, #photo")) part.inert = how !== "awake";
+  for (const part of document.querySelectorAll("#say, main, .grip, #panel, #keys, #photo")) part.inert = how !== "awake";
   if (before !== "awake") return;
   letGo();
   swipe = null;
@@ -841,28 +887,58 @@ $("swap").addEventListener("pointerup", event => {
 });
 
 /* ---- Keyboard, for a laptop ----
+   Either the letters drive and the arrows turn the camera, or the other way round. Each
+   device remembers its own choice.
    A held key is remembered by its place on the keyboard (event.code), because Ctrl,
    Alt or Cmd can change its letter before it is let go. What it does is settled when
    it goes down: by its letter or, on keyboards without these letters, by its place. */
-const held = new Map(); // Place on the keyboard: what the key does.
-const PLACES = { KeyW: "w", KeyA: "a", KeyS: "s", KeyD: "d", KeyC: "c" };
+const held = new Map(); // Place on the keyboard: whether the key drives, and which way it goes.
+const LETTERS = { w: "up", e: "up", s: "down", a: "left", d: "right" };
+const ARROWS = { ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right" };
+const PLACES = { KeyW: "w", KeyE: "e", KeyA: "a", KeyS: "s", KeyD: "d", KeyC: "c" };
 const MODIFIERS = ["Control", "Alt", "AltGraph", "Meta"];
 const meaning = event => /^[a-z]$/i.test(event.key) ? event.key.toLowerCase() : PLACES[event.code] || event.key || "";
 const place = event => event.code || meaning(event);
 const isBox = at => at.type === "text" || at.type === "range"; // Somewhere to type, or a slider.
-const axis = (plus, minus) => { const all = [...held.values()]; return all.includes(plus) - all.includes(minus); };
 
-function keyChanged(key) { // It has just gone down or up.
-  if ("wasd".includes(key)) {
-    const to = { x: axis("d", "a"), y: axis("w", "s") };
-    drivePad.show(to);
-    to.x || to.y ? drive(to) : halt();
-  } else {
-    const to = { x: axis("ArrowRight", "ArrowLeft"), y: axis("ArrowUp", "ArrowDown") };
-    lookPad.show(to);
-    to.x || to.y ? startTurn(to) : turning = null;
-  }
+let arrowsDrive = false;
+try { arrowsDrive = localStorage.getItem("keys") === "arrows"; } catch {}
+function showKeys() {
+  const letters = [["W", "E"], ["S"], ["A"], ["D"]], arrows = [["↑"], ["↓"], ["←"], ["→"]]; // In the panel's order.
+  const list = (id, keys) => keys.forEach((names, i) => {
+    $(id).querySelectorAll("dd")[i].innerHTML = names.map(name => `<kbd>${name}</kbd>`).join(" or ");
+  });
+  list("driveKeys", arrowsDrive ? arrows : letters);
+  list("lookKeys", arrowsDrive ? letters : arrows);
+  const [drives, turns] = arrowsDrive ? ["the arrow keys", "W or E, A, S and D"] : ["W or E, A, S and D", "the arrow keys"];
+  $("drive").setAttribute("aria-label", `Drive the robot. On a keyboard, use ${drives}.`);
+  $("look").setAttribute("aria-label", `Turn the camera. On a keyboard, use ${turns}, and C for the centre.`);
+  document.querySelector(`[name=arrangement][value=${arrowsDrive ? "arrows" : "letters"}]`).checked = true;
 }
+showKeys();
+$("arrangement").addEventListener("change", event => {
+  letGo();
+  arrowsDrive = event.target.value === "arrows";
+  try { localStorage.setItem("keys", event.target.value); } catch {}
+  showKeys();
+});
+$("openKeys").addEventListener("click", () => { letGo(); $("keys").hidden = false; $("keysDone").focus(); });
+$("keysDone").addEventListener("click", () => { $("keys").hidden = true; });
+
+function keyChanged({ drives }) { // It has just gone down or up.
+  const ways = [...held.values()].filter(key => key.drives === drives).map(key => key.way);
+  const axis = (plus, minus) => ways.includes(plus) - ways.includes(minus);
+  const to = { x: axis("right", "left"), y: axis("up", "down") }, moves = to.x || to.y;
+  (drives ? drivePad : lookPad).show(to);
+  if (drives) moves ? drive(to) : halt();
+  else if (!moves) turning = null;
+  else if (!turning || turning.x !== to.x || turning.y !== to.y) startTurn(to); // Not again for E as well as W.
+}
+
+/* Arrows also change a row of round buttons, such as the speed, when one has the focus.
+   That is only wanted by someone who got there with Tab, not after a click or a tap. */
+let pointed = false;
+addEventListener("pointerdown", () => { pointed = true; }, true);
 
 let spaceStopped = false; // This press of Space stopped the robot, so it must not press a button too.
 addEventListener("keydown", event => {
@@ -873,19 +949,27 @@ addEventListener("keydown", event => {
     if (spaceStopped) event.preventDefault();
     return;
   }
+  if (event.key === "Tab") pointed = false;
   if (MODIFIERS.includes(event.key) || event.metaKey || event.ctrlKey || event.altKey) {
     if (held.size) letGo(); // A Mac doesn't say when a key is let go while Cmd is down.
     return;
   }
-  if (locked || sleeping !== "awake" || !$("panel").hidden || !$("photo").hidden || !$("power").hidden || isBox(event.target)) return;
-  const key = meaning(event), looking = key.startsWith("Arrow");
-  if (looking && event.target.name === "speed") return;
+  if (event.repeat && held.has(place(event))) return event.preventDefault();
+  const key = meaning(event), arrow = key in ARROWS;
+  if (arrow && event.target.type === "radio") {
+    if (!pointed) return;
+    event.preventDefault();
+  }
+  if (locked || sleeping !== "awake" || isBox(event.target)) return;
+  if (["panel", "keys", "photo", "power"].some(id => !$(id).hidden)) return;
   if (key === "c") return setAim(0, 0);
-  if (!looking && !["w", "a", "s", "d"].includes(key)) return;
+  const way = ARROWS[key] || LETTERS[key];
+  if (!way) return;
   event.preventDefault();
   if (event.repeat) return;
-  held.set(place(event), key);
-  keyChanged(key);
+  const does = { drives: arrow === arrowsDrive, way };
+  held.set(place(event), does);
+  keyChanged(does);
 });
 /* Letting go always counts, whatever else is happening on the page. */
 addEventListener("keyup", event => {

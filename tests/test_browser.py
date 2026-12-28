@@ -37,6 +37,7 @@ def find_chrome():
 NODE, CHROME = shutil.which("node"), find_chrome()
 W, S, LEFT = ("KeyW", "w"), ("KeyS", "s"), ("ArrowLeft", "ArrowLeft")
 D, RIGHT, TAB = ("KeyD", "d"), ("ArrowRight", "ArrowRight"), ("Tab", "Tab")
+E, A, UP, DOWN = ("KeyE", "e"), ("KeyA", "a"), ("ArrowUp", "ArrowUp"), ("ArrowDown", "ArrowDown")
 SPACE, ESCAPE = ("Space", " "), ("Escape", "Escape")
 CONTROL, ALT, CMD = ("ControlLeft", "Control"), ("AltLeft", "Alt"), ("MetaLeft", "Meta")
 
@@ -1187,6 +1188,354 @@ class BrowserTest(unittest.TestCase):
     @staticmethod
     def overlap(a, b):
         return a[0] < b[2] - 0.5 and b[0] < a[2] - 0.5 and a[1] < b[3] - 0.5 and b[1] < a[3] - 0.5
+
+    # --- Which keys drive ---------------------------------------------------
+
+    LETTERS, ARROWS = (W, S, A, D), (UP, DOWN, LEFT, RIGHT)
+
+    def laptop(self):
+        """Without a touchscreen. With only a touchscreen, there is no Keys button."""
+        self.browser("touchscreen", False)
+        self.addCleanup(self.browser, "touchscreen", True)
+        self.wait_for(lambda: self.shown("openKeys"))
+
+    def choose(self, arrangement):
+        self.browser("click", "#openKeys")
+        self.wait_for(lambda: self.is_on_top("keysDone"))
+        self.browser("click", "[name=arrangement][value={}]".format(arrangement))
+        self.assertEqual(self.page("document.querySelector('[name=arrangement]:checked').value"), arrangement)
+        self.browser("click", "#keysDone")
+        self.wait_for(lambda: not self.shown("keys"))
+
+    def assert_camera_still(self):
+        time.sleep(0.15)  # For anything that was already on its way.
+        look = self.rover._wanted_look
+        time.sleep(0.3)
+        self.assertEqual(self.rover._wanted_look, look)
+
+    def assert_key_drives(self, key, way):
+        look, sign = self.rover._wanted_look, lambda speed: (speed > 0) - (speed < 0)
+        ways = {"up": (1, 1), "down": (-1, -1), "left": (-1, 1), "right": (1, -1)}
+        self.press(key)
+        self.assert_drives()
+        self.wait_for(lambda: tuple(map(sign, self.wheels())) == ways[way], message="{} isn't {}".format(key, way))
+        self.release(key)
+        self.assert_stops(0.2)
+        self.assertEqual(self.rover._wanted_look, look)
+
+    def assert_key_looks(self, key, way):
+        self.press(("KeyC", "c"))
+        self.release(("KeyC", "c"))
+        self.wait_for(lambda: self.rover._wanted_look == (0, 0))
+        told = len(self.told)
+        self.press(key)
+        across, up = {"up": (0, 1), "down": (0, -1), "left": (1, 0), "right": (-1, 0)}[way]  # Left counts up.
+        self.wait_for(lambda: self.rover._wanted_look[0] * across + self.rover._wanted_look[1] * up > 8,
+                      message="{} doesn't look {}".format(key, way))
+        self.release(key)
+        self.assert_camera_still()
+        self.assertEqual(bool(self.rover._wanted_look[0]), bool(across))
+        self.assertEqual(bool(self.rover._wanted_look[1]), bool(up))
+        self.assertEqual(len(self.told), told)
+
+    def assert_arrangement(self, arrangement):
+        """Every key does what it should, and the page says so."""
+        driving, looking = (self.LETTERS, self.ARROWS) if arrangement == "letters" else (self.ARROWS, self.LETTERS)
+        for keys, check in ((driving, self.assert_key_drives), (looking, self.assert_key_looks)):
+            for key, way in [*zip(keys, ("up", "down", "left", "right")), *([(E, "up")] if W in keys else [])]:
+                with self.subTest(arrangement, key=key[0]):
+                    check(key, way)
+        letters, arrows = [["W", "E"], ["S"], ["A"], ["D"]], [["↑"], ["↓"], ["←"], ["→"]]
+        drives, looks = (letters, arrows) if arrangement == "letters" else (arrows, letters)
+        listed = """[...document.querySelectorAll('#{} dd')].map(at => [...at.querySelectorAll('kbd')].map(key => key.textContent))"""
+        self.assertEqual(self.page(listed.format("driveKeys")), drives)
+        self.assertEqual(self.page(listed.format("lookKeys")), looks + [["C"]])
+        for pad, by_letters in (("drive", arrangement == "letters"), ("look", arrangement == "arrows")):
+            label = self.page("document.getElementById('{}').getAttribute('aria-label')".format(pad))
+            self.assertIn("W or E, A, S and D" if by_letters else "the arrow keys", label)
+            self.assertNotIn("the arrow keys" if by_letters else "W or E", label)
+
+    def test_both_arrangements_and_the_choice_is_remembered(self):
+        self.assert_arrangement("letters")  # Until someone chooses.
+        self.laptop()
+        self.choose("arrows")
+        self.assert_arrangement("arrows")
+        self.reload()
+        self.assertEqual(self.page("document.querySelector('[name=arrangement]:checked').value"), "arrows")
+        self.assert_arrangement("arrows")
+        self.choose("letters")
+        self.reload()
+        self.assert_arrangement("letters")
+
+    def test_keys_work_where_storage_is_blocked(self):
+        self.browser("runFirst", """window.wrong = [];
+            addEventListener("error", event => wrong.push(event.message));
+            Object.defineProperty(window, "localStorage", {
+                get() { throw new DOMException("blocked", "SecurityError"); } });""")
+        self.addCleanup(self.browser, "runFirst")
+        self.reload()
+        self.laptop()
+        self.assert_key_drives(W, "up")
+        self.choose("arrows")
+        self.assert_key_drives(UP, "up")
+        self.assert_key_looks(W, "up")
+        self.assertEqual(self.page("wrong"), [])
+
+    def test_e_and_w_together_carry_on_until_both_are_up(self):
+        for first, last in ((W, E), (E, W)):
+            with self.subTest("driving", last=last[1]):
+                self.press(first)
+                self.assert_drives()
+                self.press(last)
+                self.release(first)
+                self.told.clear()
+                time.sleep(DRIVE_TIMEOUT + 0.2)
+                self.assertTrue(self.told and all(going for _, going in self.told))
+                self.assert_drives()
+                self.release(last)
+                self.assert_stops()
+        self.laptop()
+        self.choose("arrows")
+        self.told.clear()
+        for first, last in ((W, E), (E, W)):
+            with self.subTest("camera", last=last[1]):
+                self.press(("KeyC", "c"))
+                self.release(("KeyC", "c"))
+                self.wait_for(lambda: self.rover._wanted_look == (0, 0))
+                self.press(first, last)
+                self.release(first)
+                look = self.rover._wanted_look
+                self.wait_for(lambda: self.rover._wanted_look[1] > look[1] + 8, message="the camera stopped")
+                self.release(last)
+                self.assert_camera_still()
+        self.assertEqual(self.told, [])
+
+    def test_e_on_other_keyboards(self):
+        for key in (("KeyE", "у"), ("KeyD", "e")):  # Russian, and Dvorak, which has E where D is on others.
+            with self.subTest(key):
+                self.assert_key_drives(key, "up")
+
+    def test_opening_the_keys_panel_stops_the_robot_until_a_new_press(self):
+        self.laptop()
+        for arrangement, key, camera_key in (("letters", W, UP), ("arrows", UP, W)):
+            with self.subTest(arrangement):
+                self.choose(arrangement)
+                self.press(key)
+                self.assert_drives()
+                self.browser("click", "#openKeys")
+                self.assert_stops()
+                self.browser("press", *key, True)  # Still held.
+                self.assert_stops()
+                self.release(key)
+                self.told.clear()
+                look = self.rover._wanted_look
+                for other in (*self.LETTERS, *self.ARROWS, E):  # Nothing moves while it is open.
+                    self.press(other)
+                    self.release(other)
+                self.assert_stops()
+                self.assertEqual((self.told, self.rover._wanted_look), ([], look))
+                self.assertEqual(self.page("document.querySelector('[name=arrangement]:checked').value"), arrangement)
+                self.browser("click", "#keysDone")
+                self.assert_key_drives(key, "up")
+
+                self.press(camera_key)
+                self.wait_for(lambda: self.rover._wanted_look != look)
+                self.browser("click", "#openKeys")
+                self.assert_camera_still()
+                self.browser("press", *camera_key, True)
+                self.assert_camera_still()
+                self.release(camera_key)
+                self.browser("click", "#keysDone")
+
+    def test_escape_stops_the_robot_with_the_keys_panel_open(self):
+        self.laptop()
+        self.browser("click", "#openKeys")
+        self.page("""{
+            const send = window.fetch;
+            window.stops = 0;
+            window.fetch = (path, options) => {
+                if (path === "/drive") { const { x, y } = JSON.parse(options.body); if (!x && !y) stops++; }
+                return send(path, options);
+            };
+            // Nothing can move while it is open, so set the robot off from behind it.
+            const at = document.getElementById("drive"), box = at.getBoundingClientRect();
+            at.setPointerCapture = () => {};
+            at.dispatchEvent(new PointerEvent("pointerdown", {
+                pointerId: 9, clientX: box.left + box.width / 2, clientY: box.top + 10, bubbles: true }));
+        }""")
+        self.assert_drives()
+        self.press(ESCAPE)
+        self.release(ESCAPE)
+        self.assert_stops()
+        self.assertGreater(self.page("stops"), 0)
+
+    def test_changing_the_keys_while_one_is_held_needs_a_new_press(self):
+        self.laptop()
+        for before, after, key in (("letters", "arrows", W), ("arrows", "letters", UP),
+                                   ("letters", "arrows", UP), ("arrows", "letters", W)):
+            with self.subTest(before, key=key[1]):
+                self.choose(before)
+                look = self.rover._wanted_look
+                self.press(key)
+                self.wait_for(lambda: self.is_going() or self.rover._wanted_look != look)
+                self.choose(after)
+                self.assert_stops()
+                self.assert_camera_still()
+                self.told.clear()
+                look = self.rover._wanted_look
+                self.browser("press", *key, True)  # It mustn't start the other pad either.
+                self.assert_stops()
+                self.release(key)
+                self.assertEqual((self.told, self.rover._wanted_look), ([], look))
+                self.press(key)
+                self.wait_for(lambda: self.is_going() or self.rover._wanted_look != look)
+                self.release(key)
+                self.assert_stops()
+                self.assert_camera_still()
+
+    def test_changing_the_keys_itself_stops_the_robot(self):
+        """Even if something is moving while the panel is open."""
+        self.press(W)
+        self.assert_drives()
+        self.page("document.querySelector('[name=arrangement][value=arrows]').click()")
+        self.assert_stops()
+        self.browser("press", *W, True)
+        self.assert_stops()
+        self.assert_camera_still()
+        self.release(W)
+
+    def test_arrows_drive_after_a_speed_is_clicked_but_not_after_tab(self):
+        speed = "document.querySelector('[name=speed]:checked').value"
+        self.laptop()
+        self.choose("arrows")
+        for value in ("0.6", "0.35"):
+            with self.subTest("clicked", speed=value):
+                self.browser("click", "[name=speed][value='{}']".format(value))
+                for key, way in zip(self.ARROWS, ("up", "down", "left", "right")):
+                    self.assert_key_drives(key, way)
+                    self.assertEqual(self.page(speed), value)
+        with self.subTest("clicked while driving"):
+            self.press(UP)
+            self.assert_drives()
+            self.browser("click", "[name=speed][value='0.6']")
+            self.browser("press", *UP, True)
+            self.assert_drives()
+            self.assertEqual(self.page(speed), "0.6")
+            self.release(UP)
+            self.assert_stops()
+
+        with self.subTest("reached with Tab"):
+            self.page("document.getElementById('speedometer').focus()")
+            self.press(TAB)
+            self.release(TAB)
+            self.assertEqual(self.page("document.activeElement.name"), "speed")
+            self.told.clear()
+            self.press(LEFT)
+            self.release(LEFT)
+            self.assertEqual(self.page(speed), "0.35")
+            self.press(LEFT)
+            self.release(LEFT)
+            self.assertEqual(self.page(speed), "0.2")
+            self.assert_stops()
+            self.assertEqual(self.told, [])
+        with self.subTest("Tab while driving"):
+            self.page("document.getElementById('speedometer').focus()")
+            self.press(RIGHT)
+            self.assert_drives()
+            self.press(TAB)
+            self.release(TAB)
+            self.browser("press", *RIGHT, True)
+            self.assert_drives()
+            self.assertEqual(self.page(speed), "0.2")
+            self.release(RIGHT)
+            self.assert_stops()
+        with self.subTest("then clicked after all"):
+            self.browser("click", "[name=speed][value='0.2']")
+            self.assert_key_drives(UP, "up")
+            self.assertEqual(self.page(speed), "0.2")
+
+        self.browser("touchscreen", True)
+        with self.subTest("tapped"):
+            self.browser("touch", "[name=speed][value='0.6']")
+            self.browser("lift")
+            self.wait_for(lambda: self.page(speed) == "0.6")
+            self.assert_key_drives(LEFT, "left")
+            self.assertEqual(self.page(speed), "0.6")
+
+    def test_arrows_in_the_keys_panel(self):
+        chosen = "document.querySelector('[name=arrangement]:checked').value"
+        self.laptop()
+        self.browser("click", "#openKeys")
+        self.browser("click", "[name=arrangement][value=arrows]")
+        self.press(UP)  # Trying it out mustn't change it back.
+        self.release(UP)
+        self.assertEqual(self.page(chosen), "arrows")
+        self.page("document.getElementById('keysDone').focus()")
+        self.press(TAB)
+        self.release(TAB)
+        self.press(UP)
+        self.release(UP)
+        self.assertEqual(self.page(chosen), "letters")
+        self.press(DOWN)
+        self.release(DOWN)
+        self.assertEqual(self.page(chosen), "arrows")
+        self.assert_stops()
+        self.assertEqual(self.told, [])
+        self.browser("click", "#keysDone")
+        self.assert_key_drives(UP, "up")
+
+    def test_arrows_do_not_drive_from_a_box_or_a_slider(self):
+        self.laptop()
+        self.choose("arrows")
+        self.browser("click", "#openAdjust")
+        for box in ("#text", "#height"):
+            with self.subTest(box):
+                self.browser("click", box)
+                self.told.clear()
+                for key in self.ARROWS:
+                    self.press(key)
+                    self.release(key)
+                self.assert_stops()
+                self.assertEqual(self.told, [])
+        self.browser("click", "#showLines")
+        self.press(DOWN)
+        self.assert_drives()
+        self.browser("click", "#height")
+        self.assert_stops()
+        self.release(DOWN)
+        self.assertEqual(self.page("[scrollX, scrollY]"), [0, 0])
+
+    def test_swap_sides_leaves_the_keys_alone(self):
+        self.laptop()
+        for arrangement in ("letters", "arrows"):
+            self.choose(arrangement)
+            for _ in range(2):
+                self.swap()
+                with self.subTest(arrangement, side=self.driving_side()):
+                    drives, looks = (W, UP) if arrangement == "letters" else (UP, W)
+                    self.assert_key_drives(drives, "up")
+                    self.assert_key_looks(looks, "up")
+                    self.assertEqual(self.page("document.querySelector('[name=arrangement]:checked').value"), arrangement)
+
+    def test_keys_button_only_shows_where_there_may_be_a_keyboard(self):
+        self.assertFalse(self.shown("openKeys"))  # Only a touchscreen.
+        self.laptop()
+        self.addCleanup(self.browser, "size")
+        for size in ((1280, 800), (1000, 640), (390, 844), (568, 320)):
+            with self.subTest(size=size):
+                self.browser("size", *size)
+                self.wait_for(lambda: self.page("[innerWidth, innerHeight]") == list(size))
+                boxes = self.page("""[...document.querySelectorAll(".tools button")].map(button => {
+                    const { left, top, right, bottom } = button.getBoundingClientRect();
+                    return [left, top, right, bottom];
+                })""")
+                for i, one in enumerate(boxes):
+                    self.assertTrue(one[0] >= 0 and one[2] <= size[0], one)
+                    self.assertTrue(all(not self.overlap(one, other) for other in boxes[i + 1:]))
+                self.browser("click", "#openKeys")
+                self.wait_for(lambda: self.is_on_top("keysDone"))
+                self.assertTrue(self.page("(at => at.scrollWidth <= at.clientWidth)(document.getElementById('keys'))"))
+                self.browser("click", "#keysDone")
 
     def test_page_icons_decode_in_browser(self):
         loaded = self.page("""Promise.all([...document.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]')].map(

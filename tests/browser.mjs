@@ -115,6 +115,8 @@ const actions = {
   size: (width, height) => width
     ? ask("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: true })
     : ask("Emulation.clearDeviceMetricsOverride"),
+  // Whether it has a touchscreen, and so no mouse, as in most tests. Without one it is like a laptop.
+  touchscreen: on => ask("Emulation.setTouchEmulationEnabled", { enabled: on, ...(on ? { maxTouchPoints: 5 } : {}) }),
   async runFirst(source) { // Before the page's own scripts, whenever it loads. Nothing: stop doing that.
     await ask("Page.enable");
     if (source) return scripts.push((await ask("Page.addScriptToEvaluateOnNewDocument", { source })).identifier);

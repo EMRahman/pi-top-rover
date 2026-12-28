@@ -28,6 +28,7 @@ body {
 }
 button, input { font: inherit; border: 0; }
 button { cursor: pointer; }
+button, input, label { touch-action: manipulation; } /* No double-tap zoom. */
 :focus-visible { outline: 3px solid var(--paper); outline-offset: 2px; }
 .drive :focus-visible { outline-color: var(--ink); }
 
@@ -532,6 +533,17 @@ addEventListener("blur", letGo);
 addEventListener("pagehide", letGo);
 document.addEventListener("visibilitychange", () => { if (document.hidden) letGo(); });
 document.addEventListener("contextmenu", event => event.preventDefault());
+
+/* iPhones zoom in on a double tap whatever the page asks for, and quick taps on
+   the pads look like one. Cancelling the second tap stops that. Buttons and
+   boxes are left out, because cancelling would also stop the tap working. */
+let tappedAt = -1e9;
+document.addEventListener("touchend", event => {
+  const quick = event.timeStamp - tappedAt < 400;
+  tappedAt = event.timeStamp;
+  if (quick && event.cancelable && !event.target.closest("button, input, label")) event.preventDefault();
+}, { passive: false });
+document.addEventListener("dblclick", event => event.preventDefault());
 
 /* ---- Talking ---- */
 $("say").addEventListener("submit", async event => {

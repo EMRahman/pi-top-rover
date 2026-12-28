@@ -308,7 +308,8 @@ h3 { font-size: 18px; }
 
 <form id="lock" aria-label="PIN" hidden>
   <h2>Type the robot's PIN</h2>
-  <p>It is shown on the Pi when the program starts.<br>You only need to do this once on each device.</p>
+  <p>To see it, run this on the Pi, in the pi-top-rover folder:<br><b>python3 -m rover.pin</b></p>
+  <p>You only need to do this once on each device.</p>
   <label class="hidden" for="pin">PIN</label>
   <input class="box" id="pin" inputmode="numeric" maxlength="12" autocomplete="off" enterkeyhint="go">
   <button class="pill">Unlock</button>

@@ -15,7 +15,8 @@ python3 -m rover
 ```
 
 Open the address it prints on any phone or tablet on the same Wi-Fi, and type the
-PIN it prints. Each device only has to do that once. In Safari,
+PIN it prints. Each device only has to do that once. To see the PIN again, run
+`python3 -m rover.pin` on the Pi, in the same folder. In Safari,
 Share > Add to Home Screen makes it full screen. Ctrl+C on the Pi stops it.
 
 | To do this | Touch | Keyboard |
@@ -74,11 +75,14 @@ also starts again by itself if it crashes. To look after it:
 | To do this | On the Pi |
 | --- | --- |
 | See if it is running | `systemctl --user status rover` |
-| See the PIN | `cat ~/pi-top-rover/data/pin.json` |
+| See the PIN | `cd ~/pi-top-rover && python3 -m rover.pin` |
 | See its messages | `journalctl _SYSTEMD_USER_UNIT=rover.service` |
 | Stop it until the next start | `systemctl --user stop rover` |
 | Start it again | `systemctl --user start rover` |
 | No longer start with the Pi | `systemctl --user disable --now rover` |
+
+The robot's messages no longer show the PIN, but old ones may. Check before you share
+them to get help: see [Security](#security).
 
 The Pi itself uses most of the power, so turn it off when you have finished: tap the
 battery on the page.
@@ -170,6 +174,11 @@ on the same Wi-Fi could still listen in. So:
 - Do not use it on public, school or shared Wi-Fi.
 - Stop the program when you are not using it.
 - Never commit the `data/` folder. It holds people's faces and the PIN.
+- Don't share `data/pin.json`. It also holds the secret key that lets the robot remember
+  devices. To see only the PIN, run `python3 -m rover.pin`.
+- Older versions wrote the PIN in the robot's messages at every start, so old logs may
+  still show it. If you have shared one, change `pin` in `data/pin.json` and restart the
+  program. The old PIN is then useless, and every device has to type the new one.
 
 ## What's in the project
 

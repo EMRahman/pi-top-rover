@@ -4,8 +4,9 @@ On the Pi:
     python3 -m rover             # Then open the address it prints.
     python3 -m rover --dry-run   # A pretend robot, on any computer.
 
-The page asks for the PIN that is printed when the program starts. Nothing is
-encrypted, so use it at home and do not forward the port to the internet.
+The page asks for a PIN, which is printed when you start the program in a
+terminal. To see it at any time, run: python3 -m rover.pin
+Nothing is encrypted, so use it at home and do not forward the port to the internet.
 """
 
 import argparse
@@ -301,8 +302,11 @@ def main():
         server.RequestHandlerClass.rover = rover
         rover.start()
         shown = wifi_address() if args.host == "0.0.0.0" else args.host
-        print("\nOn your phone or tablet, open:  http://{}:{}\nThe PIN is:  {}\nCtrl+C to finish.\n".format(
-            shown, args.port, pin.pin), flush=True)
+        # When this isn't a terminal it is a log, and people share those to get help.
+        how = "The PIN is:  " + pin.pin if sys.stdout.isatty() else (
+            "To see the PIN, run this on the same computer, in the robot's folder:  python3 -m rover.pin")
+        print("\nOn your phone or tablet, open:  http://{}:{}\n{}\nCtrl+C to finish.\n".format(
+            shown, args.port, how), flush=True)
         for name, problem in rover.state()["problems"].items():
             print("Not working: {} ({})".format(name, problem), flush=True)
         server.serve_forever()

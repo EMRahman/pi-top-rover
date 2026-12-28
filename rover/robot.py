@@ -16,6 +16,7 @@ import threading
 import time
 from pathlib import Path
 
+from .face import Face
 from .faces import DATA, Greeter
 
 log = logging.getLogger("rover")
@@ -57,9 +58,10 @@ TURN_SCALE = 0.7  # Below 1 makes turning gentler than driving.
 # arrives for this long (Wi-Fi dropped, browser closed), the motors stop.
 DRIVE_TIMEOUT = 0.6
 
-# To save the battery, the camera goes off when no page or greeting has used it
-# for this many seconds.
+# To save the battery, the camera and the eyes on the little screen go off when no
+# page or greeting has used them for this many seconds.
 CAMERA_IDLE = 30.0
+READ_TIME = 4.0  # Seconds to show typed words on the little screen, at least.
 
 TICK = 0.05
 STOPPED = (0.0, 0.0)
@@ -121,6 +123,8 @@ class Rover:
         self._drive_deadline = 0.0
         self._last_seq = {}
         self.auto_stop = True
+        self._used_at = None  # When a page last asked how things are.
+        self._saying = None  # The newest words, whether a greeting, and when.
         self._blocked = False  # Auto-stop is holding the robot back right now.
         self._applied_drive = None  # None: unknown, so send a stop first.
 
@@ -173,10 +177,36 @@ class Rover:
             self._wanted_look = (clamp(pan, PAN_LIMIT), clamp(tilt, TILT_LIMIT))
         self._wake.set()
 
-    def say(self, text):
-        for output in (self.voice, self.screen):
-            if output is not None:
-                output.put(text)
+    def say(self, text, greeting=False):
+        if self.voice is not None:
+            self.voice.put(text)
+        self._saying = (text, greeting, time.monotonic())
+
+    def greet(self, text):
+        self.say(text, greeting=True)
+
+    def used(self):
+        """A page is open and showing."""
+        self._used_at = time.monotonic()
+
+    def expression(self):
+        """What the little screen should show now. None: leave it to pi-top's menu."""
+        now = time.monotonic()
+        in_use = self._used_at is not None and now - self._used_at < CAMERA_IDLE
+        if self._closing or not (in_use or self.greeter and self.greeter.watching):
+            return None
+        mood, words = "surprised" if self._blocked else "normal", None
+        if self._saying:
+            text, greeting, when = self._saying
+            if now - when < READ_TIME or self.voice and self.voice.current == text:
+                if greeting:
+                    mood = "happy"
+                else:
+                    words = text
+        pan, tilt = self._wanted_look
+        # The screen is read from behind the robot, so its left is the robot's left.
+        return {"mood": mood, "text": words,
+                "gaze": [round(-pan / PAN_LIMIT, 2), round(tilt / TILT_LIMIT, 2)]}
 
     def reset_map(self):
         with self._lock:
@@ -460,7 +490,7 @@ class CameraFeed:
 
 
 class Output:
-    """Does slow jobs (speaking, drawing) one at a time in the background."""
+    """Does slow jobs, such as speaking, one at a time in the background."""
 
     def __init__(self, name, action):
         self._action = action
@@ -549,20 +579,6 @@ def speak(text):
         raise RuntimeError("Speech failed: " + (detail[-1] if detail else "no details"))
 
 
-def make_screen_writer():
-    screen = None
-
-    def show(text):
-        # Opened on first use, because it replaces the pi-top's own menu.
-        nonlocal screen
-        if screen is None:
-            from pitop import Miniscreen
-            screen = Miniscreen()
-        screen.display_multiline_text(text, font_size=14)
-
-    return show
-
-
 def connect():
     """Find the real hardware. Missing parts become messages, not crashes."""
     problems = {}
@@ -603,12 +619,12 @@ def connect():
         pan_tilt=attempt("pan_tilt", build_pan_tilt),
         camera=CameraFeed(open_camera),
         voice=Output("voice", speak),
-        screen=Output("screen", make_screen_writer()),
         battery=Gauge("battery", read_battery, BATTERY_CHECK_EVERY),
         distance=attempt("distance", lambda: Gauge(
             "distance", make_distance_reader(), DISTANCE_CHECK_EVERY)),
         problems=problems,
     )
-    rover.greeter = attempt("faces", lambda: Greeter(rover.camera.latest, rover.say))
+    rover.greeter = attempt("faces", lambda: Greeter(rover.camera.latest, rover.greet))
     rover._problems.update(problems)
+    rover.screen = Face(rover.expression)
     return rover

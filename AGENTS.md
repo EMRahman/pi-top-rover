@@ -50,8 +50,10 @@ auto-stop on the floor, away from stairs.
   fails or the program ends. The tests cover this; don't loosen them.
 - Every request except the page itself and `/pin` needs the PIN, and every request
   must pass the address check in `server.py`. New ones get both from `refused()`.
-- Only `robot.py` touches hardware, and it imports `pitop` inside functions, so that
-  everything else runs on any computer.
+- Only `robot.py` and `face.py` touch hardware, and they import `pitop` inside functions,
+  so that everything else runs on any computer.
+- The eyes run as a separate program (`python3 -m rover.face`), because pi-top's menu only
+  gets the little screen back when the program using it ends.
 - The camera is the only part whose power use shows (about 1.6 W on top of the Pi's 4.1 W),
   so it is off unless something asks `CameraFeed` for a picture. Don't poll it needlessly.
 - Use only what the pi-top already has: the Python 3.11 standard library, `pitop`,

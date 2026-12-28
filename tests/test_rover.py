@@ -2,8 +2,10 @@
 
 import base64
 import http.client
+import importlib.util
 import json
 import math
+import sys
 import tempfile
 import threading
 import time
@@ -12,6 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from rover import simulator
+from rover.face import Face, draw
 from rover.faces import FaceError, Greeter
 from rover.pin import WRONG_TRIES, Pin
 from rover.robot import DRIVE_TIMEOUT, GUIDE, PAN_LIMIT, SERVO_SCALE, STOPPED, CameraFeed, Gauge, Rover
@@ -271,6 +274,68 @@ class CameraFeedTest(unittest.TestCase):
             self.assertEqual(feed.frame(0), (1, b"picture"))
             self.assertEqual(feed.frame(1), (2, b"picture"))
         self.assertEqual(self.log[:3], ["on", "off", "on"])
+
+
+class FaceTest(unittest.TestCase):
+    def wait_for(self, check):
+        end = time.monotonic() + 5
+        while not check() and time.monotonic() < end:
+            time.sleep(0.02)
+        self.assertTrue(check())
+
+    def test_program_runs_only_while_wanted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "out"
+            copy = "import sys; f = open(sys.argv[1], 'a')\nfor line in sys.stdin: f.write(line); f.flush()\nf.write('end')"
+            wanted = None
+            face = Face(lambda: wanted, (sys.executable, "-c", copy, str(out)))
+            time.sleep(0.3)
+            self.assertFalse(out.exists())
+            wanted = {"mood": "happy"}
+            self.wait_for(lambda: out.exists() and out.read_text() == '{"mood": "happy"}\n')
+            wanted = {"mood": "normal"}
+            self.wait_for(lambda: out.read_text().endswith('{"mood": "normal"}\n'))
+            wanted = None
+            self.wait_for(lambda: out.read_text().endswith("end"))
+            self.assertIsNone(face.problem)
+
+    def test_broken_screen_is_reported_and_tried_again(self):
+        with mock.patch("rover.face.RETRY", 0.1), mock.patch("rover.face.STARTED", 0.2), \
+                self.assertLogs("face", "ERROR"):
+            wanted = {}
+            face = Face(lambda: wanted, (sys.executable, "-c", "raise SystemExit(1)"))
+            self.wait_for(lambda: face.problem)
+            face._command = (sys.executable, "-c", "import sys; sys.stdin.read()")
+            self.wait_for(lambda: face.problem is None)
+            wanted = None
+            self.wait_for(lambda: face._child is None)
+
+    def test_expressions(self):
+        rover = Rover()
+        self.assertIsNone(rover.expression())  # Nobody is using it.
+        rover.used()
+        self.assertEqual(rover.expression(), {"mood": "normal", "text": None, "gaze": [0, 0]})
+        rover.look(PAN_LIMIT, 0)
+        self.assertEqual(rover.expression()["gaze"], [-1, 0])
+        rover._blocked = True
+        self.assertEqual(rover.expression()["mood"], "surprised")
+        rover.greet("Hi Ada")
+        self.assertEqual((rover.expression()["mood"], rover.expression()["text"]), ("happy", None))
+        rover.say("Beep")
+        self.assertEqual(rover.expression()["text"], "Beep")
+        with mock.patch("rover.robot.READ_TIME", 0):
+            self.assertIsNone(rover.expression()["text"])
+        with mock.patch("rover.robot.CAMERA_IDLE", 0):
+            self.assertIsNone(rover.expression())
+
+    @unittest.skipUnless(importlib.util.find_spec("PIL"), "needs Pillow")
+    def test_drawing(self):
+        pictures = [draw(), draw("happy"), draw("surprised"), draw(lid=0.1), draw(gaze=(1, 1)), draw(gaze=(-1, -1))]
+        self.assertEqual(len({picture.tobytes() for picture in pictures}), len(pictures))
+        for picture in pictures:
+            self.assertEqual((picture.size, picture.mode), ((128, 64), "1"))
+            box = picture.getbbox()
+            self.assertTrue(box[0] > 0 and box[1] > 0 and box[2] < 128 and box[3] < 64, box)
 
 
 class WebTest(unittest.TestCase):

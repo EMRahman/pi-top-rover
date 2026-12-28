@@ -8,7 +8,7 @@ you can try it without a robot.
 
 | Folder | What's in it |
 | --- | --- |
-| `rover/` | The program: `server.py` (web server), `robot.py` (motors, camera, sensors), `faces.py`, `pin.py`, `simulator.py` and the page in `web/` |
+| `rover/` | The program: `server.py` (web server), `robot.py` (motors, camera, sensors), `faces.py` (recognising people), `face.py` (the robot's own eyes), `pin.py`, `simulator.py` and the page in `web/` |
 | `examples/` | `robot_moves.py`, a small first program: type a command, the robot makes one short move |
 | `systemd/` | Starts the program when the Pi starts, if you want that |
 | `tests/` | Tests, which need no robot |
@@ -42,6 +42,11 @@ Share > Add to Home Screen makes it full screen. Ctrl+C on the Pi stops it.
 | Greet people by itself | **Auto greet** looks every second | |
 | Add or remove people | **Faces** | |
 | Talk | Type at the top. It is spoken and shown on the robot's screen | |
+| Take a photo | The camera button on the picture. Then press and hold the photo, or press **Save** | |
+
+The robot has eyes on its little screen while someone is using it. They blink, look
+where the camera looks, smile when it greets someone and open wide when **Auto-stop**
+holds it back. Afterwards pi-top's own menu comes back.
 
 The robot's battery level is at the top left, and turns red at 15%. To save it, the
 camera is only on while a page is open and showing, or while **Auto greet** is on. It

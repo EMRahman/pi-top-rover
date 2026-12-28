@@ -164,5 +164,5 @@ def connect():
     camera.rover = rover
     rover.practice_folder = folder
     rover.distance = Gauge("distance", lambda: pretend_distance(rover), 0.1)
-    rover.greeter = Greeter(lambda: "room", rover.say, PretendFaces, folder.name)
+    rover.greeter = Greeter(lambda: "room", rover.greet, PretendFaces, folder.name)
     return rover

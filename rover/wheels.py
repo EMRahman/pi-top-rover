@@ -22,14 +22,17 @@ STRIKES = 3  # How many stretches in a row must look wrong, or right again.
 
 SETTLE = 0.5  # Seconds for the motors, and the small wheel at the back, to settle.
 STRETCH = 0.15  # metres each wheel should travel in one stretch; counters move in 2 cm steps
-TURN_STRETCH = 0.08  # The same when turning on the spot, which is over sooner.
+TURN_STRETCH = 0.05  # The same when turning on the spot, which is over sooner.
 SLOWEST = 0.05  # metres per second; slower than this, the counters say too little
+SLOWEST_TURN = 0.02  # The same on the spot, where they only need to say which way it turns.
 SAME = 0.2  # Speeds this close, as a part of the faster one, count as the same.
 LONGEST_GAP = 0.5  # Seconds without a reading before starting again.
 
 STILL = 1.0  # Seconds after stopping before the robot is surely still.
 STILL_READINGS = 5
 STILL_SPREAD = 2.0  # degrees per second; if readings differ by more, someone is moving it
+
+AGREE = 0.8  # Two directions agree if they are within about 35 degrees: this is the cosine.
 
 
 class Strikes:
@@ -69,8 +72,20 @@ def rates(rows):
             for i in range(1, len(middle))]
 
 
+def pointing(direction):
+    """The same direction, made 1 long."""
+    length = math.hypot(*direction)
+    return [part / length for part in direction]
+
+
+def alike(one, other):
+    """How well two directions agree, if both are 1 long: 1 is the same, -1 is opposite."""
+    return sum(a * b for a, b in zip(one, other))
+
+
 class WheelCheck:
-    def __init__(self, separation):
+    def __init__(self, separation, up=None):
+        """up: which way is up for the gyroscope, if an earlier start learned it."""
         self._separation = separation  # metres between the wheels
         self._slow = Strikes()  # Going by the counters.
         self._slipping = Strikes()  # Going by the gyroscope.
@@ -82,13 +97,22 @@ class WheelCheck:
         self._stopped_at = None
         self._still = deque(maxlen=STILL_READINGS)
         self._offset = None  # What the gyroscope says when nothing moves. It is never quite 0.
-        self._up = None  # Which way is up for the gyroscope, learned by turning on the spot.
-        self._ups = (0.0, 0.0, 0.0)
+        # Which way is up for the gyroscope, learned by turning on the spot.
+        self.up = pointing(up) if up else None
+        self._ups = self.up or (0.0, 0.0, 0.0)
+        self._other_up = None  # What the last turn said instead, if it clearly disagreed.
 
     @property
     def fault(self):
         """The wheel that isn't keeping up, "left" or "right", or None."""
         return self._slow.fault or self._slipping.fault
+
+    @property
+    def needs(self):
+        """What it needs before it can notice a slipping wheel: "still", "turn" or None."""
+        if self._offset is None:
+            return "still"
+        return "turn" if self.up is None or self._other_up else None
 
     def update(self, now, wanted, left, right, spin=None):
         """Take one set of readings.
@@ -103,7 +127,8 @@ class WheelCheck:
             return
         self._stopped_at = None
         self._still.clear()
-        if min(map(abs, wanted)) < SLOWEST:
+        on_the_spot = wanted[0] * wanted[1] < 0
+        if min(map(abs, wanted)) < (SLOWEST_TURN if on_the_spot else SLOWEST):
             self._wanted, self._rows = None, []
             return
         if self._wanted is None or self._changed(wanted) or self._rows and now - self._rows[-1][0] > LONGEST_GAP:
@@ -119,7 +144,6 @@ class WheelCheck:
         passed = now - before[0]
         self._rows.append((now, before[1] + wanted[0] * passed, before[2] + wanted[1] * passed, left, right,
                            *(turned + rate * passed for turned, rate in zip(before[5:], spin))))
-        on_the_spot = wanted[0] * wanted[1] < 0
         far = min(abs(self._rows[-1][1]), abs(self._rows[-1][2]))
         if far >= (TURN_STRETCH if on_the_spot else STRETCH) and len(self._rows) >= 5:
             rows, self._rows = self._rows, []
@@ -147,7 +171,8 @@ class WheelCheck:
             felt = [math.radians(rate - offset) for rate, offset in zip(spin, self._offset)]
         if on_the_spot:
             # A slipping wheel makes these turns slower, but never the other way round.
-            if felt and turning:
+            # Motors that hardly turned, as when something holds them, say nothing.
+            if felt and turning / ((want_right - want_left) / self._separation) >= 0.5:
                 self._learn_up([rate / turning for rate in felt])
             return
 
@@ -157,14 +182,22 @@ class WheelCheck:
         self._slow.add(slower(share_left - share_right))
 
         straight = abs(want_left - want_right) <= SAME * max(abs(want_left), abs(want_right))
-        if felt and self._up and straight:
-            veering = sum(rate * part for rate, part in zip(felt, self._up))
+        if felt and not self.needs and straight:
+            veering = sum(rate * part for rate, part in zip(felt, self.up))
             self._slipping.add(slower((turning - veering) * self._separation / ((left + right) / 2)))
 
     def _learn_up(self, up):
         """The pi-top may be fixed on any way round, so find out from a turn we asked for."""
         if not 0.3 < math.hypot(*up) < 1.5:
             return  # The wheels may be off the floor, or someone is holding the robot.
-        self._ups = tuple(total * 0.8 + part for total, part in zip(self._ups, up))
-        length = math.hypot(*self._ups)
-        self._up = [part / length for part in self._ups] if length > 0.3 else None
+        if self.up and alike(pointing(up), self.up) < AGREE:
+            # Someone may have pushed the robot round, or the pi-top may have been refitted
+            # another way round. Blame no wheel until another turn says which.
+            if self._other_up is None or alike(pointing(up), self._other_up) < AGREE:
+                self._other_up = pointing(up)
+                self._slipping = Strikes()  # Those went by the old direction.
+                return
+            self._ups = self._other_up
+        self._other_up = None
+        self._ups = [total * 0.8 + part for total, part in zip(self._ups, up)]
+        self.up = pointing(self._ups)

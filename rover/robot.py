@@ -20,6 +20,7 @@ from pathlib import Path
 from .face import Face
 from .faces import DATA, Greeter
 from .storage import save_file
+from .wheels import WheelCheck
 
 log = logging.getLogger("rover")
 
@@ -102,6 +103,7 @@ SENSOR_RETRY = 5.0
 BATTERY_CHECK_EVERY = 10.0
 BATTERY_CHECK_ASLEEP = 60.0
 DISTANCE_CHECK_EVERY = 0.1
+GYRO_CHECK_STILL = 0.25  # While driving, it is read every time round instead.
 
 # For drawing the robot's path on the video. The first three can be changed on
 # the page (Lines > Adjust), which saves them in guide.json.
@@ -164,7 +166,7 @@ class Rover:
     """
 
     def __init__(self, drive=None, pan_tilt=None, camera=None, voice=None,
-                 screen=None, battery=None, greeter=None, distance=None,
+                 screen=None, battery=None, greeter=None, distance=None, gyro=None,
                  problems=None, simulated=False, lens=LENS, guide_file=GUIDE_FILE):
         self._drive = drive
         self._pan_tilt = pan_tilt
@@ -221,6 +223,10 @@ class Rover:
         self._wheel_speed = WheelSpeed()
         self._speed = None
         self._speed_at = 0.0
+        self._wheel_check = WheelCheck(drive.wheel_separation) if drive else None
+        self._gyro = gyro  # Gives how fast the robot is turning: x, y and z, in degrees per second.
+        self._gyro_at = 0.0
+        self._gyro_failed = False
         self._pose = (0.0, 0.0, 0.0)  # metres forward, metres left, radians left
         self._trail = [(0.0, 0.0)]
         self._trail_id = int(time.time())  # Not one that a page knows from before a restart.
@@ -579,6 +585,7 @@ class Rover:
                 speed = None
             result = {
                 "speed": speed,
+                "bad_wheel": self._wheel_check.fault if self._wheel_check else None,
                 "pose": [round(value, 3) for value in self._pose],
                 "look": list(self._wanted_look),
                 "limits": [PAN_LIMIT, TILT_LIMIT],
@@ -782,6 +789,7 @@ class Rover:
         speed = self._wheel_speed.measure(now, left, right, forward)
         with self._lock:
             self._speed, self._speed_at = speed, now
+        self._check_wheels(now, left, right)
         if self._wheels is None:
             self._wheels = (left, right)
             return
@@ -805,6 +813,42 @@ class Rover:
                     self._trail_id += 1
             if abs(turned) < 0.05:  # The sensor lags too much in a fast turn.
                 self._map_objects()
+
+    def _check_wheels(self, now, left, right):
+        """Is one wheel turning less than the other, or slipping?"""
+        wanted = self._wheel_speeds()
+        before = self._wheel_check.fault
+        self._wheel_check.update(now, wanted, left, right, self._read_gyro(now, wanted != STOPPED))
+        fault = self._wheel_check.fault
+        if fault and fault != before:
+            log.warning("The %s wheel isn't keeping up. Check it for a loose bolt or something stuck", fault)
+        elif before and not fault:
+            log.info("Both wheels are keeping up again")
+
+    def _wheel_speeds(self):
+        """The speeds asked of the left and right wheel, worked out as pi-top's library does."""
+        forward, turn = self._applied_drive or STOPPED
+        most = self._drive.max_motor_speed
+        ahead = forward * most
+        aside = turn * self._drive.max_robot_angular_speed * self._drive.wheel_separation / 2
+        left, right = ahead - aside, ahead + aside
+        shrink = max(1, abs(left) / most, abs(right) / most)
+        return left / shrink, right / shrink
+
+    def _read_gyro(self, now, moving):
+        if self._gyro is None or self._asleep or not moving and now - self._gyro_at < GYRO_CHECK_STILL:
+            return None
+        self._gyro_at = now
+        try:
+            spin = self._gyro()
+        except Exception:
+            # Only the wheel check needs it, so the map and the driving carry on.
+            if not self._gyro_failed:
+                log.exception("Could not read the gyroscope; retrying")
+            self._gyro_failed = True
+            return None
+        self._gyro_failed = False
+        return spin
 
     def _map_objects(self):
         """Mark what the sensor sees on the map, and rub out what has gone."""
@@ -1230,6 +1274,17 @@ def connect():
         sensor = DistanceSensor()
         return Gauge("distance", sensor.read, DISTANCE_CHECK_EVERY, sensor.start, sensor.stop)
 
+    def build_gyro():
+        from pitop import IMU
+        imu = IMU()
+
+        def read():
+            spin = imu.gyroscope
+            return spin.x, spin.y, spin.z
+
+        read()  # The first reading switches it on.
+        return read
+
     def open_camera(store):
         from pitop import Camera
         camera = Camera(resolution=(640, 480))
@@ -1243,6 +1298,7 @@ def connect():
         voice=Output("voice", speak),
         battery=Gauge("battery", read_battery, BATTERY_CHECK_EVERY),
         distance=attempt("distance", build_distance),
+        gyro=attempt("gyroscope", build_gyro),
         problems=problems,
     )
     rover.greeter = attempt("faces", lambda: Greeter(rover.camera.latest, rover.greet, mount=rover))

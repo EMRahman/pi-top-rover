@@ -71,6 +71,29 @@ now: green, yellow, then red. Orange squares are things it saw earlier, within 1
 They are rubbed out if it later sees straight through that spot. They are estimates: the
 sensor can't tell how wide something is, and they drift with the map.
 
+### If a wheel isn't keeping up
+
+The robot checks its wheels while you drive. If one does much less than the other, the
+page says which one. Stop, then turn the robot off and look at that wheel:
+
+- Is the bolt that holds the wheel on tight? Are the motor's own bolts tight?
+- Is anything wound round it or stuck in it?
+- Is the motor's cable pushed all the way in?
+
+The robot checks in two ways. Counters in the motors show when a motor turns too slowly.
+They can't see a wheel slipping on its motor, so for that the robot uses the gyroscope in
+the expansion plate, which feels it veer to one side when it should be going straight.
+
+- After each start, leave the robot still for a few seconds, then turn on the spot for
+  about 2 seconds, once. That teaches the robot which way round its gyroscope is. Until then it can't notice a slipping wheel.
+- Then it needs about 10 seconds of driving straight, forwards or backwards. Short taps don't count.
+- The message goes away by itself after about 10 seconds of driving well.
+- Pushing against a wall or a chair leg, or a very slippery floor, can look the same as a loose bolt.
+- It notices when a wheel does about a third less than the other, or worse. If it complains about good
+  wheels, make `WHEEL_GAP` bigger at the top of `rover/wheels.py`. If it misses a bad one, make it smaller.
+- Some expansion plates have no gyroscope. The program then prints
+  `Not working: gyroscope` when it starts, and only the counters are used.
+
 ### Sleep
 
 Press **Sleep** when you stop playing for a while. The wheels stop, then the camera and the
@@ -215,6 +238,7 @@ To change the code and copy it to your own robot, see [AGENTS.md](../AGENTS.md).
 - **Drives or turns the wrong way:** check the ports at the top of `rover/robot.py` (M3 left, M0 right).
 - **Camera turns the wrong way, or not at all:** check the ports at the top of `rover/robot.py` (S0 pan, S3 tilt).
 - **The camera should turn further, or less:** change `PAN_LIMIT` and `TILT_LIMIT` at the top of `rover/robot.py`. The motors allow up to 90, but make sure the mount and cable don't catch.
+- **The page says a wheel isn't keeping up:** check it for a loose bolt. See [If a wheel isn't keeping up](#if-a-wheel-isnt-keeping-up).
 - **You want a different PIN:** change `pin` in `data/pin.json` on the Pi (4 to 12 digits) and restart. Every device then has to type the new one.
 - **The page is dark and says the robot is asleep:** press **Wake up**. See [Sleep](#sleep).
 - **Something is not working:** the page names the part, and the Pi's terminal has the details.
@@ -240,7 +264,7 @@ on the same Wi-Fi could still listen in. So:
 
 | Folder | What's in it |
 | --- | --- |
-| `rover/` | The program: `server.py` (web server), `robot.py` (motors, camera, sensors), `faces.py` (recognising people), `face.py` (the robot's own eyes), `pin.py`, `simulator.py` and the page in `web/` |
+| `rover/` | The program: `server.py` (web server), `robot.py` (motors, camera, sensors), `faces.py` (recognising people), `face.py` (the robot's own eyes), `wheels.py` (noticing a bad wheel), `pin.py`, `simulator.py` and the page in `web/` |
 | `examples/` | `robot_moves.py`, a small first program: type a command, the robot makes one short move |
 | `systemd/` | Starts the program when the Pi starts, if you want that |
 | `tests/` | Tests, which need no robot |

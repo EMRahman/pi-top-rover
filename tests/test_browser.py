@@ -141,6 +141,23 @@ class BrowserTest(unittest.TestCase):
         self.wait_for(lambda: self.page("document.getElementById('faceStatus').textContent")
                       == "Face recognition couldn't start.")
 
+    def test_bad_wheel(self):
+        def says():
+            return self.page("document.getElementById('notice').textContent")
+
+        # It must stand still for a moment first, to learn what its gyroscope says then.
+        self.wait_for(lambda: self.rover._wheel_check._offset)
+        self.press(D)  # Turning on the spot teaches the robot which way up its gyroscope is.
+        time.sleep(2)
+        self.release(D)
+        self.rover._drive.right_motor.grip = 0.4
+        self.browser("click", "[name=speed][value='0.6']")
+        self.press(S)
+        self.wait_for(lambda: says().startswith("The right wheel isn't keeping up."), 10)
+        self.assert_drives()  # It only warns: the driver decides when to stop.
+        self.release(S)
+        self.assert_stops()
+
     def test_speedometer(self):
         def reading():
             return self.page("document.getElementById('speedometer').innerText.replace(/\\s+/g, ' ')")

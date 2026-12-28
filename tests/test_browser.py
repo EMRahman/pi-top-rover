@@ -841,6 +841,23 @@ class BrowserTest(unittest.TestCase):
         self.wake()
         self.assertTrue(self.shown("panel"))  # And it is still there afterwards.
 
+    def test_page_icons_decode_in_browser(self):
+        loaded = self.page("""Promise.all([...document.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]')].map(
+            async link => {
+                const img = new Image();
+                img.src = link.href;
+                await img.decode();
+                return { rel: link.rel, type: link.type || "", w: img.naturalWidth, h: img.naturalHeight };
+            }))""")
+        self.assertEqual([(item["rel"], item["type"]) for item in loaded], [
+            ("icon", "image/png"),
+            ("icon", "image/svg+xml"),
+            ("apple-touch-icon", ""),
+        ])
+        self.assertEqual((loaded[0]["w"], loaded[0]["h"]), (32, 32))
+        self.assertTrue(loaded[1]["w"] > 0 and loaded[1]["w"] == loaded[1]["h"], loaded[1])
+        self.assertEqual((loaded[2]["w"], loaded[2]["h"]), (180, 180))
+
 
 if __name__ == "__main__":
     unittest.main()

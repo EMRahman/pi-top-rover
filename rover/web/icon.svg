@@ -1,0 +1,21 @@
+<!-- Robot icon for browser tabs, bookmarks and phone home screens.
+     Made with the page's sand (#e8dcc4), slate (#475569) and dark shell (#17181c, #2a2c33),
+     plus the rover's turquoise trim (#28b8c5).
+     apple-touch-icon.png (180x180, opaque RGB) was rendered directly from this SVG in
+     headless Chrome and stripped of its alpha channel; the inline 32x32 PNG in index.html
+     was rendered from the same drawing with rounded corners (rx="34"). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180">
+  <rect width="180" height="180" fill="#e8dcc4"/>
+  <rect y="122" width="180" height="58" fill="#475569"/>
+  <rect x="32" y="103" width="116" height="20" fill="#2a2c33"/>
+  <rect x="15" y="76" width="26" height="71" rx="11" fill="#17181c"/>
+  <rect x="139" y="76" width="26" height="71" rx="11" fill="#17181c"/>
+  <rect x="46" y="30" width="88" height="108" rx="20" fill="#17181c"/>
+  <rect x="46" y="106" width="88" height="12" fill="#28b8c5"/>
+  <ellipse cx="67" cy="69" rx="17.5" ry="22" fill="#fff"/>
+  <ellipse cx="113" cy="69" rx="17.5" ry="22" fill="#fff"/>
+  <circle cx="67" cy="71" r="10" fill="#17181c"/>
+  <circle cx="113" cy="71" r="10" fill="#17181c"/>
+  <circle cx="71.5" cy="65.5" r="2.8" fill="#fff"/>
+  <circle cx="117.5" cy="65.5" r="2.8" fill="#fff"/>
+</svg>

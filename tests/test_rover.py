@@ -10,14 +10,19 @@ import shutil
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import unittest
+import xml.etree.ElementTree as ET
+import zlib
+from html.parser import HTMLParser
 from pathlib import Path
 from unittest import mock
+from urllib.parse import unquote
 
 from rover import simulator
 from rover.face import Face, draw
@@ -746,10 +751,87 @@ class WebTest(unittest.TestCase):
         self.assertIn(b"<svg", self.call("GET", "/frame?after=0")[1])
         self.assertEqual(self.call("GET", "/../server.py")[0], 404)
 
+    def test_page_icons(self):
+        class HeadLinks(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.links = []
+                self.metas = []
+
+            def handle_starttag(self, tag, attrs):
+                items = dict(attrs)
+                if tag == "link":
+                    self.links.append(items)
+                elif tag == "meta":
+                    self.metas.append(items)
+
+        def decode_png(data):
+            self.assertEqual(data[:8], b"\x89PNG\r\n\x1a\n")
+            pos, ihdr, idat = 8, None, bytearray()
+            while pos < len(data):
+                length = struct.unpack(">I", data[pos:pos + 4])[0]
+                kind = data[pos + 4:pos + 8]
+                chunk = data[pos + 8:pos + 8 + length]
+                crc = struct.unpack(">I", data[pos + 8 + length:pos + 12 + length])[0]
+                self.assertEqual(crc, zlib.crc32(kind + chunk) & 0xffffffff)
+                pos += 12 + length
+                if kind == b"IHDR":
+                    ihdr = struct.unpack(">IIBBBBB", chunk)
+                elif kind == b"IDAT":
+                    idat.extend(chunk)
+            self.assertIsNotNone(ihdr)
+            raw = zlib.decompress(bytes(idat))
+            self.assertGreater(len(raw), 0)
+            return ihdr
+
+        page = self.call("GET", "/")[1].decode("utf-8")
+        self.assertIn("<title>Robot remote</title>", page)
+        parser = HeadLinks()
+        parser.feed(page)
+        self.assertIn({"name": "apple-mobile-web-app-title", "content": "Robot"}, parser.metas)
+
+        svg_links = [l for l in parser.links if l.get("rel") == "icon" and l.get("type") == "image/svg+xml"]
+        self.assertEqual(len(svg_links), 1)
+        svg_href = svg_links[0].get("href", "")
+        self.assertTrue(svg_href.startswith("data:image/svg+xml,"))
+        svg_root = ET.fromstring(unquote(svg_href.split(",", 1)[1]))
+        self.assertTrue(svg_root.tag.endswith("svg"))
+        self.assertGreater(len(list(svg_root)), 0)
+
+        png_links = [l for l in parser.links if l.get("rel") == "icon" and l.get("type") == "image/png"]
+        self.assertEqual(len(png_links), 1)
+        png_href = png_links[0].get("href", "")
+        self.assertTrue(png_href.startswith("data:image/png;base64,"))
+        small_png = base64.b64decode(png_href.split(",", 1)[1], validate=True)
+        w, h, *_ = decode_png(small_png)
+        self.assertEqual((w, h), (32, 32))
+
+        touch_links = [l for l in parser.links if l.get("rel") == "apple-touch-icon"]
+        self.assertEqual(len(touch_links), 1)
+        self.assertEqual(touch_links[0].get("href"), "/apple-touch-icon.png")
+        self.assertEqual(touch_links[0].get("sizes"), "180x180")
+
+        self.connection.request("GET", "/apple-touch-icon.png", None, {"Cookie": self.cookie})
+        reply = self.connection.getresponse()
+        touch_png = reply.read()
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(reply.getheader("Content-Type"), "image/png")
+        w, h, bit_depth, color_type, *_ = decode_png(touch_png)
+        self.assertEqual((w, h), (180, 180))
+        self.assertEqual((bit_depth, color_type), (8, 2))  # Opaque RGB: solid background to the edges.
+
+        self.assertEqual(self.call("GET", "/icon.svg")[0], 404)
+        self.assertEqual(self.call("POST", "/apple-touch-icon.png", "{}")[0], 404)
+        self.assertEqual(self.call("GET", "/apple-touch-icon.png",
+                                   headers={"Origin": "http://evil.example"})[0], 403)
+        source_svg = ET.fromstring((Path(__file__).resolve().parent.parent / "rover" / "web" / "icon.svg").read_text())
+        self.assertTrue(source_svg.tag.endswith("svg"))
+        self.assertEqual(source_svg.attrib.get("viewBox"), "0 0 180 180")
+
     def test_nothing_private_without_the_pin(self):
         for cookie in ("", "rover=", "rover=wrong", "rover=\xe9", "rover=" + self.pin.pin):
             self.cookie = cookie
-            for path in ("/state", "/frame?after=0", "/faces", "/faces/photo?id=x", "/nothing"):
+            for path in ("/state", "/frame?after=0", "/faces", "/faces/photo?id=x", "/apple-touch-icon.png", "/nothing"):
                 self.assertEqual(self.call("GET", path)[0], 401, path)
             for path in ("/drive", "/look", "/say", "/guide", "/auto-stop", "/reset-map", "/turn-off", "/sleep", "/wake",
                          "/faces", "/faces/remove", "/faces/test", "/faces/watch", "/faces/follow", "/pin/"):
@@ -783,7 +865,7 @@ class WebTest(unittest.TestCase):
         fake = {"Host": "evil.example:8080", "Origin": "http://evil.example:8080"}
         self.assertEqual(self.drive(fake), 403)
         self.assertEqual(self.call("POST", "/pin", "{}", fake)[0], 403)
-        for path in ("/", "/state", "/faces"):
+        for path in ("/", "/state", "/faces", "/apple-touch-icon.png"):
             self.assertEqual(self.call("GET", path, headers={"Host": "evil.example"})[0], 403)
         self.assertEqual(self.rover._wanted_drive, STOPPED)
         for host in ("192.168.1.20:8080", "[fe80::1]:8080", "localhost", "pi-top", "pi-top.local:8080", "PI-TOP.LAN."):

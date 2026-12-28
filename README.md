@@ -102,6 +102,8 @@ python3 -m rover --dry-run
 python3 -m unittest
 ```
 
+To change the code and copy it to your own robot, see [AGENTS.md](AGENTS.md).
+
 ## If something is wrong
 
 - **Drives or turns the wrong way:** check the ports at the top of `rover/robot.py` (M3 left, M0 right).

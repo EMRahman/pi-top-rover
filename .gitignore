@@ -12,6 +12,9 @@
 *.pem
 *.key
 
+# Left behind by the Pi's hardware library
+.lgd-nfy*
+
 __pycache__/
 *.py[cod]
 .venv/

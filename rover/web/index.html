@@ -11,7 +11,7 @@
 <style>
 :root {
   --shell: #17181c; --raised: #2a2c33; --paper: #fff; --soft: #b9bcc6;
-  --drive: #ffc62e; --look: #3b82f6; --ink: #17181c;
+  --drive: #e8dcc4; --look: #475569; --ink: #17181c;
   --pad: 160px; --gap: 14px;
 }
 * { box-sizing: border-box; min-width: 0; margin: 0; }
@@ -966,7 +966,7 @@ function drawMap() {
   c.rotate(-pose[2]);
   c.save();
   c.rotate(-aim.pan * Math.PI / 180);
-  c.fillStyle = "#3b82f6cc"; c.beginPath(); c.moveTo(0, 0);
+  c.fillStyle = "#a3b1c6cc"; c.beginPath(); c.moveTo(0, 0);
   c.arc(0, 0, 30, -Math.PI / 2 - 0.5, -Math.PI / 2 + 0.5); c.fill();
   c.restore();
   if (reach) { // What is ahead right now, and the sensor's view of it.

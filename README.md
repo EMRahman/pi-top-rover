@@ -32,10 +32,10 @@ Share > Add to Home Screen makes it full screen. Ctrl+C on the Pi stops it.
 
 | To do this | Touch | Keyboard |
 | --- | --- | --- |
-| Drive | Yellow pad: tap or hold an arrow, or slide any way | W A S D |
-| Turn the camera | Blue pad, or swipe on the picture | Arrow keys |
+| Drive | Left pad: tap or hold an arrow, or slide any way | W A S D |
+| Turn the camera | Right pad, or swipe on the picture | Arrow keys |
 | See the camera's angle | Scales on the picture: sideways along the bottom, up and down on the right. The ends show how far it can go | |
-| Camera straight ahead | Tap the middle of the blue pad | C |
+| Camera straight ahead | Tap the middle of the right pad | C |
 | Refuse to drive into things | **Auto-stop**, on by default | |
 | Show or hide the path lines | **Lines** | |
 | See who's there | **Who's there?** looks once, greets anyone it knows, and shows how sure it is | |

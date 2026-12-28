@@ -21,6 +21,134 @@ from rover.robot import DRIVE_TIMEOUT, GUIDE, PAN_LIMIT, SERVO_SCALE, STOPPED, B
 from rover.server import is_home_address, main, make_server
 
 
+class RecordingDrive(simulator.Drive):
+    def __init__(self):
+        super().__init__()
+        self.calls = []
+        self.threads = set()
+        self.fail_move = False
+        self.fail_stops = 0
+        self.can_move = threading.Event()
+        self.can_move.set()
+        self.can_stop = threading.Event()
+        self.can_stop.set()
+
+    def robot_move(self, linear_speed, angular_speed):
+        self.threads.add(threading.current_thread())
+        self.calls.append("move")
+        self.can_move.wait(2)
+        if self.fail_move:
+            raise OSError("loose cable")
+
+    def stop(self):
+        self.threads.add(threading.current_thread())
+        self.calls.append("stop")
+        self.can_stop.wait(2)
+        if self.fail_stops:
+            self.fail_stops -= 1
+            raise OSError("can't stop")
+        self.calls.append("stopped")
+
+
+class MotorTest(unittest.TestCase):
+    def setUp(self):
+        self.motors = RecordingDrive()
+        self.rover = Rover(drive=self.motors)
+        self.rover.start()
+        self.addCleanup(self.rover.close)
+        self.addCleanup(self.motors.can_stop.set)
+        self.addCleanup(self.motors.can_move.set)
+        self.wait_for(self.rover._wheels_stopped)
+        self.motors.calls.clear()
+
+    def wait_for(self, check):
+        end = time.monotonic() + 1
+        while not check() and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertTrue(check(), self.motors.calls)
+
+    def test_failed_move_ends_the_press_and_retries_stop_first(self):
+        self.motors.fail_move = True
+        self.motors.fail_stops = 2
+        self.motors.can_stop.clear()
+        with self.assertLogs("rover", "ERROR"):
+            self.rover.drive(0, 1, 0.2, "ipad", 1, 1)
+            self.wait_for(lambda: "stop" in self.motors.calls)
+            self.assertEqual(self.rover._wanted_drive, STOPPED)
+            self.assertFalse(self.rover.drive(0, 1, 0.2, "phone", 1, 1))
+            self.motors.can_stop.set()
+            self.wait_for(self.rover._wheels_stopped)
+        self.assertFalse(self.rover.drive(0, 1, 0.2, "ipad", 2, 1))
+        self.assertFalse(self.rover.drive(0, 1, 0.2, "phone", 2, 1))
+        time.sleep(0.15)
+        self.assertEqual(self.motors.calls, ["move", "stop", "stop", "stop", "stopped"])
+        self.assertIn("drive", self.rover.state()["problems"])
+        self.motors.fail_move = False
+        self.assertTrue(self.rover.drive(0, 1, 0.2, "ipad", 3, 2))
+        self.wait_for(lambda: "drive" not in self.rover.state()["problems"])
+        self.assertEqual(self.motors.calls[-1], "move")
+        self.rover.close()
+        self.assertEqual(self.motors.calls[-1], "stopped")
+        self.assertEqual(self.motors.threads, {self.rover._thread})
+
+    def test_unconfirmed_stop_keeps_the_pi_on(self):
+        self.rover.power_off = mock.Mock()
+        self.rover.drive(0, 1, 0.2)
+        self.wait_for(lambda: "move" in self.motors.calls)
+        self.motors.can_stop.clear()
+        with self.assertRaisesRegex(BusyError, "wheels"):
+            self.rover.turn_off()
+        self.rover.power_off.assert_not_called()
+        self.assertFalse(self.rover.drive(0, 1, 0.2))
+        self.motors.can_stop.set()
+        self.wait_for(self.rover._wheels_stopped)
+        self.assertTrue(self.rover.drive(0, 1, 0.2))
+
+    def test_turning_off_during_a_move_waits_for_the_stop_to_finish(self):
+        self.motors.can_move.clear()
+        self.motors.can_stop.clear()
+        self.rover.drive(0, 1, 0.2, "ipad", 1, 1)
+        self.wait_for(lambda: "move" in self.motors.calls)
+        self.rover.power_off = lambda: self.motors.calls.append("power off")
+        request = threading.Thread(target=self.rover.turn_off)
+        request.start()
+        self.addCleanup(request.join, 2)
+        self.wait_for(lambda: self.rover.state()["turning_off"])
+        self.assertFalse(self.rover.drive(0, 1, 0.2, "ipad", 2, 1))
+        self.motors.can_move.set()
+        self.wait_for(lambda: "stop" in self.motors.calls)
+        self.assertFalse(self.rover.drive(0, 1, 0.2, "phone", 1, 1))
+        self.motors.can_stop.set()
+        request.join(1)
+        self.assertEqual(self.motors.calls, ["move", "stop", "stopped", "power off"])
+
+    def test_close_retries_a_failed_stop(self):
+        self.motors.fail_stops = 1
+        with self.assertLogs("rover", "ERROR"):
+            self.rover.close()
+        self.assertEqual(self.motors.calls, ["stop", "stop", "stopped"])
+        self.assertEqual(self.motors.threads, {self.rover._thread})
+
+    def test_driving_after_power_off_fails(self):
+        self.rover.power_off = lambda: power_off(self.rover._power_off_failed)
+        for press, failure in enumerate((1, OSError("failed to run")), 1):
+            with self.subTest(failure=failure), mock.patch("rover.robot.subprocess.run") as run, \
+                    mock.patch("rover.robot.threading.Timer") as timer, self.assertLogs("rover", "ERROR"):
+                run.return_value.returncode = 0
+                self.rover.turn_off()
+                self.assertFalse(self.rover.drive(0, 1, 0.2, "ipad", 3 * press, press))
+                if isinstance(failure, Exception):
+                    run.side_effect = failure
+                else:
+                    run.return_value.returncode = failure
+                timer.call_args[0][1]()
+                self.assertFalse(self.rover.state()["turning_off"])
+                self.assertFalse(self.rover.drive(0, 1, 0.2, "ipad", 3 * press + 1, press))
+                self.motors.calls.clear()
+                self.assertTrue(self.rover.drive(0, 1, 0.2, "ipad", 3 * press + 2, press + 1))
+                self.wait_for(lambda: "move" in self.motors.calls)
+
+
 class RoverTest(unittest.TestCase):
     def setUp(self):
         self.rover = simulator.connect()
@@ -413,6 +541,12 @@ class FaceTest(unittest.TestCase):
 
 
 class PowerOffTest(unittest.TestCase):
+    def test_no_motors(self):
+        rover = Rover()
+        rover.power_off = mock.Mock()
+        rover.turn_off()
+        rover.power_off.assert_called_once()
+
     def test_asks_whether_it_is_allowed_first(self):
         for code in (0, 1):
             with mock.patch("rover.robot.subprocess.run") as run, mock.patch("rover.robot.threading.Timer") as timer:
@@ -558,6 +692,30 @@ class WebTest(unittest.TestCase):
         self.assertEqual(calls, [STOPPED])  # The wheels stop first.
         self.rover.power_off = None
         self.assertEqual(self.call("POST", "/turn-off", "{}")[0], 503)
+
+    def test_turning_off_waits_for_the_wheels_and_ignores_driving(self):
+        motors = self.rover._drive
+        self.assertEqual(self.drive(), 200)
+        time.sleep(0.2)
+        self.assertGreater(motors.left_motor._speed, 0)
+        calls = []
+        self.rover.power_off = lambda: calls.append((motors.left_motor._speed, motors.right_motor._speed))
+        self.assertEqual(self.call("POST", "/turn-off", "{}")[0], 200)
+        self.assertEqual(calls, [STOPPED])
+        self.drive(seq=2)
+        self.drive(client="phone")
+        time.sleep(0.2)
+        self.assertEqual((motors.left_motor._speed, motors.right_motor._speed), STOPPED)
+        self.assertEqual(self.rover._wanted_drive, STOPPED)
+
+    def test_driving_after_turn_off_is_refused(self):
+        self.rover.power_off = mock.Mock(side_effect=BusyError("Use the menu"))
+        self.drive()
+        self.assertEqual(self.call("POST", "/turn-off", "{}")[0], 503)
+        self.drive(seq=2)
+        self.assertEqual(self.rover._wanted_drive, STOPPED)
+        self.drive(seq=3, press=2)
+        self.assertNotEqual(self.rover._wanted_drive, STOPPED)
 
     def test_refuses_bad_requests(self):
         for bad in ({"x": float("nan")}, {"y": "fast"}, {"speed": None}, {"seq": True},

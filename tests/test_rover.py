@@ -382,7 +382,7 @@ class MissingPartsTest(unittest.TestCase):
         self.assertEqual(rover.state()["problems"], {"drive": "unplugged"})
 
     def test_gauge(self):
-        readings = [89, OSError("no answer"), 88]
+        readings = [None, 0.0, OSError("no answer"), 88]
 
         def read():
             reading = readings.pop(0) if len(readings) > 1 else readings[0]
@@ -393,11 +393,115 @@ class MissingPartsTest(unittest.TestCase):
         with self.assertLogs("rover", "ERROR"):
             gauge = Gauge("battery", read, every=0.1)
             time.sleep(0.05)
-            self.assertEqual(gauge.level, 89)
+            self.assertIsNone(gauge.level)
+            self.assertFalse(gauge.seen)
+            self.assertIsNone(gauge.problem)
+            time.sleep(0.1)
+            self.assertEqual(gauge.level, 0.0)
+            self.assertTrue(gauge.seen)
+            self.assertIsNone(gauge.problem)
             time.sleep(0.1)
             self.assertIsNone(gauge.level)
+            self.assertEqual(gauge.problem, "no answer")
         time.sleep(0.1)
         self.assertEqual(gauge.level, 88)
+        self.assertIsNone(gauge.problem)
+
+    def test_failing_gauges_appear_in_state_problems_and_clear(self):
+        distance_now = [0.5]
+        battery_now = [{"percent": 75, "charging": False}]
+
+        def read(box):
+            value = box[0]
+            if isinstance(value, Exception):
+                raise value
+            return value
+
+        rover = Rover(
+            distance=Gauge("distance", lambda: read(distance_now), every=0.05),
+            battery=Gauge("battery", lambda: read(battery_now), every=0.05),
+        )
+        time.sleep(0.1)
+        self.assertNotIn("distance", rover.state()["problems"])
+        self.assertNotIn("battery", rover.state()["problems"])
+
+        with self.assertLogs("rover", "ERROR"):
+            distance_now[0] = OSError("sensor unplugged")
+            battery_now[0] = OSError("battery quiet")
+            time.sleep(0.12)
+            state = rover.state()
+            self.assertEqual(state["problems"]["distance"], "sensor unplugged")
+            self.assertEqual(state["problems"]["battery"], "battery quiet")
+            self.assertIsNone(state["distance"])
+            self.assertIsNone(state["battery"])
+
+        distance_now[0] = 0.6
+        battery_now[0] = {"percent": 74, "charging": False}
+        time.sleep(0.12)
+        state = rover.state()
+        self.assertNotIn("distance", state["problems"])
+        self.assertNotIn("battery", state["problems"])
+        self.assertEqual(state["distance"], 0.6)
+        self.assertEqual(state["battery"]["percent"], 74)
+
+    def test_distance_seen_tells_never_seen_from_working(self):
+        self.assertFalse(Rover().state()["distance_seen"])
+
+        reading = [None]
+        rover = Rover(distance=Gauge("distance", lambda: reading[0], every=0.05))
+        time.sleep(0.1)
+        state = rover.state()
+        self.assertIsNone(state["distance"])
+        self.assertFalse(state["distance_seen"])
+        self.assertNotIn("distance", state["problems"])
+
+        reading[0] = 0.45
+        time.sleep(0.1)
+        state = rover.state()
+        self.assertEqual(state["distance"], 0.45)
+        self.assertTrue(state["distance_seen"])
+
+        reading[0] = None  # Clear room again: still known to work.
+        time.sleep(0.1)
+        state = rover.state()
+        self.assertIsNone(state["distance"])
+        self.assertTrue(state["distance_seen"])
+
+        practice = simulator.connect()
+        time.sleep(0.2)
+        state = practice.state()
+        self.assertTrue(state["distance_seen"])
+        self.assertNotIn("distance", state["problems"])
+
+    def test_problems_is_guarded_by_lock_without_holding_it_during_hardware_calls(self):
+        rover = Rover(drive=simulator.Drive())
+
+        # state() must read _problems under _lock, not before acquiring it.
+        got = []
+        with rover._lock:
+            reader = threading.Thread(target=lambda: got.append(rover.state()["problems"]))
+            reader.start()
+            time.sleep(0.05)
+            rover._problems["drive"] = "loose cable"
+        reader.join(2)
+        self.assertEqual(got, [{"drive": "loose cable"}])
+
+        # _step() must not hold _lock during action(), but must wait for _lock to update _problems.
+        ran = threading.Event()
+
+        def failing_action():
+            ran.set()
+            raise OSError("bump")
+
+        with self.assertLogs("rover", "ERROR"):
+            with rover._lock:
+                worker = threading.Thread(target=rover._step, args=("map", failing_action))
+                worker.start()
+                self.assertTrue(ran.wait(1), "_lock was held during action()")
+                time.sleep(0.05)
+                self.assertNotIn("map", rover._problems)
+            worker.join(2)
+        self.assertEqual(rover._problems["map"], "bump")
 
     def test_line_settings_are_kept(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -665,6 +769,7 @@ class WebTest(unittest.TestCase):
         time.sleep(0.2)
         state = json.loads(self.call("GET", "/state")[1])
         self.assertAlmostEqual(state["distance"], 1.95)
+        self.assertTrue(state["distance_seen"])
         self.rover._pose = (1.5, 0.0, 0.0)
         time.sleep(0.2)
         self.assertAlmostEqual(json.loads(self.call("GET", "/state")[1])["distance"], 0.45)

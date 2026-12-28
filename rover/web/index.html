@@ -172,6 +172,13 @@ h3 { font-size: 18px; }
 .toggle::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; border: 2px solid currentColor; opacity: .6; }
 .toggle[aria-pressed=true]::before { background: #16a34a; border-color: #16a34a; opacity: 1; }
 .aids .toggle[aria-pressed=true] { background: var(--paper); }
+#autoStop { display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.1; }
+#autoStop span::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 7px; border-radius: 50%; border: 2px solid currentColor; opacity: .6; vertical-align: -1px; }
+#autoStop[aria-pressed=true] { background: var(--paper); }
+#autoStop[aria-pressed=true] span::before { background: #16a34a; border-color: #16a34a; opacity: 1; }
+#autoStop.blind { background: #ffc62e; }
+#autoStop.blind span::before { background: #92400e; border-color: #92400e; opacity: 1; }
+#autoStop small { font-size: 11px; opacity: .8; }
 .speed { display: flex; width: var(--pad); padding: 0; border: 0; }
 .speed label { flex: 1; position: relative; }
 .speed input { position: absolute; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
@@ -252,7 +259,7 @@ h3 { font-size: 18px; }
     <button class="pill toggle" id="showLines" type="button" aria-pressed="true">Lines</button>
     <button class="pill" id="openAdjust" type="button">Adjust</button>
   </div>
-  <div><button class="pill toggle" id="autoStop" type="button" aria-pressed="true">Auto-stop</button></div>
+  <div><button class="pill blind" id="autoStop" type="button" aria-pressed="true" aria-label="Auto-stop is on, but it can't see"><span>Auto-stop</span> <small>can't see</small></button></div>
   </div>
   <div class="pad" id="drive" role="group" aria-label="Drive the robot. On a keyboard, use W, A, S and D.">
     <svg viewBox="0 0 100 100"><path d="M50 8l11 14H39zM50 92l11-14H39zM8 50l14-11v22zM92 50l-14-11v22z"/></svg><i></i>
@@ -358,9 +365,13 @@ $("lock").addEventListener("submit", async event => {
 
 /* ---- Notices: the most important one wins ---- */
 const notices = {};
+const NOTICE_ORDER = [
+  "offline", "power", "drive", "press", "blocked", "distance", "battery",
+  "camera", "face", "say", "waking", "pan_tilt", "voice", "faces", "simulated",
+];
 function notice(name, text) {
-  notices[name] = text;
-  $("notice").textContent = notices.offline || notices.power || notices.drive || notices.press || notices.camera || notices.blocked || notices.face || notices.say || notices.faces || notices.pan_tilt || notices.distance || notices.battery || notices.simulated || "";
+  notices[name] = text || "";
+  $("notice").textContent = NOTICE_ORDER.map(key => notices[key]).find(Boolean) || "";
 }
 const timers = {};
 function flash(text, name = "say") {
@@ -370,10 +381,13 @@ function flash(text, name = "say") {
 }
 
 /* ---- The robot's battery ---- */
-function showBattery(battery) {
+function showBattery(battery, problem) {
   const box = $("battery");
   box.hidden = !battery;
-  if (!battery) return;
+  if (!battery) {
+    notice("battery", problem && "Can't read the battery: " + problem);
+    return;
+  }
   const { percent, charging } = battery, empty = percent <= 10 && !charging, low = percent <= 20 && !charging && !empty;
   box.querySelector("span").textContent = percent + "%";
   box.querySelector("b").style.width = percent + "%";
@@ -382,7 +396,7 @@ function showBattery(battery) {
   box.classList.toggle("empty", empty);
   box.setAttribute("aria-label", `Robot battery ${percent}%${charging ? ", charging" : ""}. Turn off…`);
   $("powerLevel").textContent = `The battery is at ${percent}%${charging ? " and charging" : ""}.`;
-  notice("battery", empty && `The robot's battery is very low (${percent}%). Charge it now.`);
+  notice("battery", problem ? "Can't read the battery: " + problem : empty && `The robot's battery is very low (${percent}%). Charge it now.`);
 }
 
 /* ---- Turning the whole robot off: tap the battery, then say yes ---- */
@@ -764,16 +778,29 @@ $("showLines").addEventListener("click", () => {
   showLinesButton();
 });
 
-let stopTouched = -1e9;
-const showAutoStop = on => $("autoStop").setAttribute("aria-pressed", on);
+let stopTouched = -1e9, autoStopOn = true, canSee = false;
+function showAutoStop() {
+  const button = $("autoStop"), blind = autoStopOn && !canSee;
+  button.setAttribute("aria-pressed", autoStopOn);
+  button.classList.toggle("blind", blind);
+  button.querySelector("small").textContent = !autoStopOn ? "off" : blind ? "can't see" : "on";
+  button.setAttribute("aria-label", !autoStopOn ? "Auto-stop is off" : blind ? "Auto-stop is on, but it can't see" : "Auto-stop is on");
+}
+showAutoStop();
 $("autoStop").addEventListener("click", async () => {
-  const on = $("autoStop").getAttribute("aria-pressed") !== "true";
+  const on = !autoStopOn;
   stopTouched = performance.now();
-  showAutoStop(on);
+  autoStopOn = on;
+  showAutoStop();
   try {
     await send("/auto-stop", { on });
-    flash(on ? "Auto-stop is on." : "Auto-stop is off. The robot can drive into things.");
-  } catch (error) { stopTouched = -1e9; flash(error.message); }
+    flash(!on ? "Auto-stop is off. The robot can drive into things." : canSee ? "Auto-stop is on." : "Auto-stop is on, but it can't see yet.");
+  } catch (error) {
+    stopTouched = -1e9;
+    autoStopOn = !on;
+    showAutoStop();
+    flash(error.message);
+  }
 });
 
 const sliders = { tilt: v => v.toFixed(1) + "°", height: v => (v * 100).toFixed(1) + " cm", width: v => (v * 100).toFixed(1) + " cm" };
@@ -1051,18 +1078,26 @@ async function follow() {
       const { problems } = state;
       const frozen = performance.now() - pictureAt > 2000;
       notice("offline", turnedOff && "The robot is turning off…");
-      showBattery(state.battery);
+      showBattery(state.battery, problems.battery);
       showDistance(state.distance);
-      if (performance.now() - stopTouched > 1500) showAutoStop(state.auto_stop);
+      canSee = Boolean(state.distance_seen && !problems.distance);
+      if (performance.now() - stopTouched > 1500) autoStopOn = state.auto_stop;
+      showAutoStop();
       notice("blocked", state.blocked && `Auto-stop: something is ${state.distance === null ? "very close" : spell(state.distance) + " ahead"}. Turn or go back.`);
       if (performance.now() - guideTouched > 2000) guide = state.guide;
-      $("sensor").textContent = `Distance sensor (${state.distance_port}): ` + (state.distance === null ? "nothing seen" : spell(state.distance));
+      $("sensor").textContent = `Distance sensor (${state.distance_port}): ` + (
+        problems.distance ? "not working"
+        : state.distance !== null ? spell(state.distance)
+        : state.distance_seen ? "nothing seen"
+        : "nothing seen yet"
+      );
       notice("distance", problems.distance && "The distance sensor isn't working: " + problems.distance);
       notice("drive", problems.drive && "The wheels aren't working. Let go, then press again.");
-      notice("camera", problems.camera ? "No picture: " + problems.camera : state.waking ? "Waking up the camera…" : frozen ? "The picture has frozen. Drive carefully!" : "");
+      notice("camera", problems.camera ? "No picture: " + problems.camera : !state.waking && frozen ? "The picture has frozen. Drive carefully!" : "");
+      notice("waking", !problems.camera && state.waking ? "Waking up the camera…" : "");
       notice("pan_tilt", problems.pan_tilt && "The camera can't turn: " + problems.pan_tilt);
-      if (problems.voice) notice("say", problems.voice);
-      else if (state.speaking) flash(`Saying “${state.speaking}”`);
+      notice("voice", problems.voice || "");
+      if (state.speaking) flash(`Saying “${state.speaking}”`);
       notice("faces", problems.faces && "Can't check for faces: " + problems.faces);
       if (performance.now() - greetTouched > 1500) showGreeting(state.greeting);
       notice("simulated", state.simulated && "Practice robot");
@@ -1074,6 +1109,8 @@ async function follow() {
       if (!locked && ++misses > 1) {
         notice("offline", turnedOff ? "The robot is off. Press the power button on the pi-top to start it again." : "Lost the robot. It stops by itself. Reconnecting…");
         showDistance(null);
+        canSee = false;
+        showAutoStop();
         document.body.classList.add("stale");
       }
     }

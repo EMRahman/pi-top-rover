@@ -101,6 +101,7 @@ SENSOR_AHEAD = 0.10  # metres from the wheels to the sensor
 # Seconds from the camera seeing something to its picture arriving. This is a guess. If the
 # outlines round faces run ahead of the picture when the camera turns, make it bigger.
 CAMERA_LATE = 0.15
+SWINGS_KEPT = 50  # How many turns of the camera to remember. A fast swipe makes many in that time.
 CAMERA_STALE_AFTER = 3.0
 CAMERA_RETRY = 5.0
 CAMERA_OFF_TIMEOUT = 2.0  # How long to wait, when going to sleep, for the camera to go off.
@@ -230,7 +231,8 @@ class Rover:
         self._hands_off_until = 0.0
         self._slack = False  # The tilt joint needs a nod once following ends.
         self._pointing = False  # The mount may be turning right now, so sleep() must wait.
-        self._swing = (0.0, STRAIGHT, STRAIGHT)  # When the mount last set off, from where, and to where.
+        # When the mount set off, from where, and to where: the last few times, newest last.
+        self._swings = ((-math.inf, STRAIGHT, STRAIGHT),)
 
         self._wheels = None
         self._wheel_speed = WheelSpeed()
@@ -359,7 +361,9 @@ class Rover:
 
     def _swung_to(self, when):
         """Where the mount had got to. It can't say, so this goes by how fast it turns."""
-        began, start, end = self._swing
+        # Pictures come late, so that may have been before it last set off.
+        swings = self._swings
+        began, start, end = next((swing for swing in reversed(swings) if swing[0] <= when), swings[0])
         most = max(0.0, when - began) * SERVO_SPEED * SERVO_SCALE
         return tuple(a + clamp(b - a, most) for a, b in zip(start, end))
 
@@ -867,7 +871,8 @@ class Rover:
             servo.target_speed = SERVO_SPEED
             servo.target_angle = max(low, min(high, angle / SERVO_SCALE))
         now = time.monotonic()
-        self._swing = (now, self._swung_to(now), (pan, tilt))
+        # A new tuple each time, as other threads may be reading the old one.
+        self._swings = self._swings[1 - SWINGS_KEPT:] + ((now, self._swung_to(now), (pan, tilt)),)
 
     def _track(self):
         """Estimate where the robot is.

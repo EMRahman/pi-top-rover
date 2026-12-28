@@ -10,7 +10,7 @@ from unittest import mock
 
 from rover import simulator
 from rover.faces import CENTRE_TIME, GONE_AFTER, OUTLINE_FOLLOWED, RECOGNISE_EVERY, FaceEngine, Greeter
-from rover.robot import FOLLOW_NEAR, LENS, LENS_SIZE, PAN_LIMIT, SERVO_SCALE, TILT_LIMIT, Rover
+from rover.robot import FOLLOW_NEAR, LENS, LENS_SIZE, PAN_LIMIT, SERVO_SCALE, SERVO_SPEED, SWINGS_KEPT, TILT_LIMIT, Rover
 from tests.test_rover import RecordingDrive
 
 ADA, BO, STRANGER = [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]
@@ -501,6 +501,32 @@ class OutlineTest(RoomTest):
         for _ in range(8):
             self.assertIsNone(self.marks(room))
             time.sleep(0.05)
+
+    def test_pointing_remembers_the_turn_before_while_pictures_are_late(self):
+        rover = Rover(pan_tilt=simulator.PanTilt(), camera=mock.Mock(late=0.15))
+        rate = SERVO_SPEED * SERVO_SCALE  # degrees per second
+        with mock.patch("rover.robot.time.monotonic") as clock:
+            def at(when):
+                clock.return_value = when
+                return rover.pointing()[0]
+
+            clock.return_value = 10.0
+            rover._point(10, 0)
+            self.assertAlmostEqual(at(10.1), 0)  # The picture is from before it set off.
+            before = at(10.2)
+            self.assertAlmostEqual(before, 0.05 * rate)
+            rover._point(20, 0)
+            self.assertAlmostEqual(at(10.2), before)  # A new turn doesn't change where it was.
+            self.assertAlmostEqual(at(10.34), 10)
+            self.assertAlmostEqual(at(10.4), 10 + 0.05 * rate)
+            seen = [at(10.2 + i / 100) for i in range(50)]
+            self.assertEqual(seen, sorted(seen))
+            self.assertAlmostEqual(seen[-1], 20)
+            for i in range(100):  # A long time of turning, as when somebody holds the pad.
+                clock.return_value = 11 + i * 0.05
+                rover._point(20 - i / 2, 0)
+            self.assertAlmostEqual(at(15.95), 20 - 96 / 2, delta=0.6)
+            self.assertLessEqual(len(rover._swings), SWINGS_KEPT)
 
     def test_pointing_follows_the_mount_and_the_whole_robot(self):
         room = Room(self)

@@ -7,6 +7,7 @@ somewhere unusual, put the path of its program in CHROME.
 """
 
 import json
+import math
 import os
 import random
 import shutil
@@ -1609,6 +1610,207 @@ class BrowserTest(unittest.TestCase):
                 self.wait_for(lambda: self.is_on_top("keysDone"))
                 self.assertTrue(self.page("(at => at.scrollWidth <= at.clientWidth)(document.getElementById('keys'))"))
                 self.browser("click", "#keysDone")
+
+    # --- Outlines round faces ------------------------------------------------
+
+    # Where the pretend person's face is in the picture, and the outline round it, in pixels on the
+    # screen; and how much of the outline is white, and how much is the colour of the marks.
+    OUTLINE = """(() => {
+        const find = (id, counts) => {
+            const canvas = document.getElementById(id), { width, height } = canvas, box = canvas.getBoundingClientRect();
+            const scale = Math.min(box.width / width, box.height / height);
+            const { data } = canvas.getContext("2d").getImageData(0, 0, width, height);
+            let left = width, right = -1, top = height, bottom = -1, count = 0;
+            for (let i = 0, at = 0; i < data.length; i += 4, at++) {
+                if (!counts(data[i], data[i + 1], data[i + 2], data[i + 3])) continue;
+                const x = at % width, y = (at - x) / width;
+                left = Math.min(left, x); right = Math.max(right, x + 1); top = Math.min(top, y); bottom = Math.max(bottom, y + 1);
+                count++;
+            }
+            if (!count) return null;
+            const across = box.left + box.width / 2, down = box.top + box.height / 2;
+            return { x: across + ((left + right) / 2 - width / 2) * scale, y: down + ((top + bottom) / 2 - height / 2) * scale,
+                     w: (right - left) * scale, h: (bottom - top) * scale, count };
+        };
+        const near = (...want) => (...got) => got[3] > 250 && want.every((n, i) => Math.abs(n - got[i]) < 3); // Not blended edges.
+        return { face: find("picture", near(0xf2, 0xc9, 0xa1)), white: find("lines", near(255, 255, 255)),
+                 marks: find("lines", near(0x6c, 0xc8, 0xff)), boxes: faceBoxes() };
+    })()"""
+
+    def add_person(self, *degrees):
+        """Someone who stands still, that many degrees to the left. Gives a list to change where."""
+        # The mount nods when it starts, and the face leaves the picture for a moment.
+        self.wait_for(lambda: self.rover._applied_look is not None and self.rover._settle_at is None
+                      and self.rover._pan_tilt.tilt_servo.angle == 0)
+        self.rover.distance = None  # So that nothing but the path lines is drawn as well as outlines.
+        self.page("document.getElementById('showLines').click()")
+        self.rover.greeter.save("", "Ada", "Hi", b"photo")
+        there = list(degrees)
+        self.rover.camera.person.place = lambda: there and (
+            1.4 * math.cos(math.radians(there[0])), 1.4 * math.sin(math.radians(there[0]))) or None
+        return there
+
+    def has_outline(self):
+        return bool(self.page("faceBoxes().length"))
+
+    def assert_lined_up(self):
+        seen = self.page(self.OUTLINE)
+        face, outline = seen["face"], seen["white"]
+        self.assertTrue(face and outline, seen)
+        self.assertLess(math.dist((face["x"], face["y"]), (outline["x"], outline["y"])), face["w"] * 0.12, seen)
+        self.assertAlmostEqual(outline["w"], face["w"] * 0.9, delta=face["w"] * 0.15)  # The practice robot's boxes are 0.9 as wide.
+        self.assertAlmostEqual(outline["h"], face["h"] * 0.9, delta=face["h"] * 0.15)
+        return seen
+
+    def test_outline_is_round_the_face_on_every_screen(self):
+        self.addCleanup(self.browser, "size")
+        self.add_person(15)
+        self.assertFalse(self.has_outline())  # Nobody asked for one.
+        self.assertIsNone(self.page(self.OUTLINE)["white"])
+        self.rover.greeter.watch(True)
+        self.wait_for(self.has_outline)
+        for size in self.SIZES:
+            with self.subTest(size=size):
+                self.set_size(size)
+                time.sleep(0.15)  # For it to be drawn again.
+                self.assertIsNone(self.assert_lined_up()["marks"])  # Nobody is being followed.
+        self.browser("size")
+        self.page("document.getElementById('showLines').click()")  # With the path lines as well.
+        time.sleep(0.1)
+        self.assertTrue(self.has_outline())
+
+    def test_whos_there_outlines_a_stranger_for_a_moment(self):
+        self.add_person(-10)
+        find = self.rover.greeter._make_engine
+        self.rover.greeter._engine = None
+
+        def stranger():
+            engine = find()
+            engine._print = [0.0] * 128
+            return engine
+
+        self.rover.greeter._make_engine = stranger
+        self.browser("click", "#who")
+        self.wait_for(self.has_outline)
+        time.sleep(0.1)
+        self.assertIsNone(self.assert_lined_up()["marks"])
+        self.assertIn("I don't know this person", self.page("document.getElementById('notice').textContent"))
+        time.sleep(1.2)
+        self.assertTrue(self.has_outline())
+        self.wait_for(lambda: not self.has_outline(), 1.5)
+
+    def test_the_face_being_followed_has_marks_and_others_do_not(self):
+        self.add_person(0)
+        faces = self.rover.camera.faces
+        self.rover.greeter._picture = lambda: [
+            box for x, y, w, h in faces() for box in ((x, y, w, h), (x - 0.3, y, w, h), (x + 0.3, y, w, h))]
+        self.browser("click", "#followFace")
+        self.wait_for(lambda: self.page("faceBoxes().length") == 3)
+        self.wait_for(lambda: self.rover._following)
+        time.sleep(1)
+        self.assertEqual(self.page("faceBoxes().map(box => box.followed)"), [True, False, False])
+        seen = self.page(self.OUTLINE)
+        face, marks = seen["face"], seen["marks"]
+        self.assertLess(math.dist((face["x"], face["y"]), (marks["x"], marks["y"])), face["w"] * 0.2, seen)
+        self.assertGreater(marks["w"], face["w"])  # They go round the outline, so it isn't only the colour.
+        self.assertLess(marks["w"], face["w"] * 1.6)
+
+    def test_outline_stays_on_the_face_while_the_camera_turns(self):
+        there = self.add_person(0)
+        self.browser("click", "#followFace")
+        self.wait_for(lambda: self.rover._following)
+        time.sleep(1)
+        there[0] = 25
+        time.sleep(0.4)  # The robot has to look before it can know.
+        moved, looks = [], set()
+        end = time.monotonic() + 1.5
+        while time.monotonic() < end:
+            seen = self.page(self.OUTLINE)
+            looks.add(self.rover._wanted_look)
+            if seen["face"] and seen["marks"]:
+                moved.append(abs(seen["face"]["x"] - seen["marks"]["x"]) / seen["face"]["w"])
+        self.assertGreater(len(looks), 2)  # The camera was turning.
+        self.assertGreater(len(moved), 5)
+        self.assertLess(sum(moved) / len(moved), 0.25, moved)  # Parts of the face's width.
+        self.assertLess(moved[-1], 0.2)
+
+    def test_outline_turns_with_the_robot_between_looks(self):
+        self.add_person(0)
+        self.browser("click", "#who")  # One look, and then the robot turns on the spot.
+        self.wait_for(self.has_outline)
+        self.page("document.getElementById('who').blur()")
+        self.press(D)
+        self.wait_for(lambda: abs(self.rover._pose[2]) > 0.15)
+        self.release(D)
+        self.wait_for(lambda: self.wheels() == (0, 0))
+        time.sleep(0.3)
+        seen = self.page(self.OUTLINE)
+        self.assertTrue(seen["face"] and seen["white"], seen)
+        self.assertLess(abs(seen["face"]["x"] - seen["white"]["x"]), seen["face"]["w"] * 0.35, seen)
+
+    def test_outlines_are_taken_away(self):
+        there = self.add_person(0)
+
+        def nobody():
+            there.clear()
+            return lambda: there.append(0)
+
+        def switch_off():
+            self.browser("click", "#greet")
+            return lambda: self.browser("click", "#greet")
+
+        def lose(path):
+            self.page("""{
+                window.send = window.send || window.fetch;
+                window.fetch = (path, options) => path.startsWith("%s")
+                    ? Promise.reject(new Error("offline")) : window.send(path, options);
+            }""" % path)
+            return lambda: self.page("window.fetch = window.send")
+
+        def asleep():
+            self.rover.sleep()
+            return lambda: self.rover.wake(self.rover._sleeps)
+
+        def broken():
+            self.rover.camera.problem = "unplugged"
+            return lambda: setattr(self.rover.camera, "problem", None)
+
+        self.browser("click", "#greet")
+        for name, change, seconds in (("nobody", nobody, 1.8), ("switched off", switch_off, 0.6),
+                                      ("connection lost", lambda: lose("/state"), 1.4),
+                                      ("picture frozen", lambda: lose("/frame"), 2.6),
+                                      ("asleep", asleep, 0.6), ("camera broken", broken, 0.6)):
+            with self.subTest(name):
+                self.wait_for(self.has_outline)
+                back = change()
+                self.wait_for(lambda: not self.has_outline(), seconds, "the outline was left there")
+                time.sleep(0.3)
+                self.assertFalse(self.has_outline())
+                self.assertIsNone(self.page(self.OUTLINE)["white"])
+                back()
+
+    def test_photos_have_no_outlines(self):
+        self.add_person(0)
+        self.browser("click", "#followFace")
+        self.wait_for(lambda: self.page(self.OUTLINE)["marks"])
+        self.browser("click", "#shoot")
+        self.wait_for(lambda: self.page("!document.getElementById('photo').hidden"))
+        self.assertTrue(self.has_outline())
+        self.assertEqual(self.page("""(async () => {
+            const photo = document.querySelector("#photo img"), canvas = document.createElement("canvas");
+            await photo.decode();
+            canvas.width = photo.naturalWidth; canvas.height = photo.naturalHeight;
+            const paint = canvas.getContext("2d");
+            paint.drawImage(photo, 0, 0);
+            const { data } = paint.getImageData(0, 0, canvas.width, canvas.height);
+            let marks = 0, face = 0;
+            for (let i = 0; i < data.length; i += 4) {
+                const near = (...want) => want.every((n, j) => Math.abs(n - data[i + j]) < 14);
+                marks += near(255, 255, 255) || near(0x6c, 0xc8, 0xff);
+                face += near(0xf2, 0xc9, 0xa1);
+            }
+            return [marks, face > 500];
+        })()"""), [0, True])
 
     def test_page_icons_decode_in_browser(self):
         loaded = self.page("""Promise.all([...document.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]')].map(

@@ -9,7 +9,7 @@ from collections import deque
 from unittest import mock
 
 from rover import simulator
-from rover.faces import CENTRE_TIME, GONE_AFTER, RECOGNISE_EVERY, FaceEngine, Greeter
+from rover.faces import CENTRE_TIME, GONE_AFTER, OUTLINE_FOLLOWED, RECOGNISE_EVERY, FaceEngine, Greeter
 from rover.robot import FOLLOW_NEAR, LENS, LENS_SIZE, PAN_LIMIT, SERVO_SCALE, TILT_LIMIT, Rover
 from tests.test_rover import RecordingDrive
 
@@ -28,6 +28,9 @@ class Room:
         self.people = list(people)
         self.used = []  # Which ways of looking were used, and when.
         self.broken = None
+        self.ready = threading.Event()  # Cleared: looks don't finish.
+        self.ready.set()
+        test.addCleanup(self.ready.set)
         self.said = []
         self.drive = drive or RecordingDrive()
         self.mount = simulator.PanTilt()
@@ -81,20 +84,18 @@ class Room:
     def learn(self, photo):
         return {b"a": ADA, b"b": BO}[photo], photo
 
-    def look(self, picture):
-        self.used.append("look")
-        return [who for who, _ in picture]
-
     def look_where(self, picture):
         self.used.append("look_where")
+        self.ready.wait(10)
         return picture
 
     def find(self, picture):
         self.used.append("find")
+        self.ready.wait(10)
         return [box for _, box in picture]
 
 
-class FollowTest(unittest.TestCase):
+class RoomTest(unittest.TestCase):
     def wait_for(self, check, seconds=6.0, message="took too long"):
         end = time.monotonic() + seconds
         while not check():
@@ -110,6 +111,8 @@ class FollowTest(unittest.TestCase):
         room.greeter.follow(True)
         return room
 
+
+class FollowTest(RoomTest):
     def test_turns_the_right_way_and_settles(self):
         rooms = {(pan, tilt): self.following((ADA, pan, tilt, 0.2))
                  for pan, tilt in ((25, 0), (-25, 0), (0, 18), (0, -18), (-20, 15))}
@@ -289,9 +292,9 @@ class FollowTest(unittest.TestCase):
                 time.sleep(3)
                 self.assertEqual(room.said, ["Hi Ada"])
                 # Once every 0.5 s or so, for greeting and following together.
-                looks = room.used.count("look") + room.used.count("look_where")
+                looks = room.used.count("look_where")
                 self.assertTrue(4 <= looks <= 7, room.used)
-                self.assertEqual("look" in room.used, not follow)
+                self.assertEqual("find" in room.used, follow)
                 people, room.people = room.people, []
                 time.sleep(1.6)
                 room.people = people
@@ -371,7 +374,147 @@ class FollowTest(unittest.TestCase):
         engine._print = lambda pixels, face: ADA
         self.assertEqual(engine.find("photo"), [(0.1, 0.1, 0.2, 0.2)])
         self.assertEqual(engine.look_where("photo"), [(ADA, (0.1, 0.1, 0.2, 0.2))])
-        self.assertEqual(engine.look("photo"), [ADA])
+        # A crowd: every face has a place, but only the biggest four are compared with people it knows.
+        engine._find = lambda image, longest: (mock.Mock(width=320, height=240), "pixels", [[32, 24, 64, 48, 0]] * 6)
+        self.assertEqual([face for face, _ in engine.look_where("photo")], [ADA] * 4 + [None] * 2)
+
+
+class OutlineTest(RoomTest):
+    """What /state says about where the faces are."""
+
+    def marks(self, room):
+        """For each face with an outline, whether it is marked as the one being followed. None without any."""
+        faces = room.rover.state()["faces"]
+        return [box[4] for box in faces["boxes"]] if faces else None
+
+    def test_who_is_there_shows_everyone_for_a_couple_of_seconds(self):
+        room = Room(self, (ADA, 10, 5, 0.2), (STRANGER, -10, 0, 0.1))
+        time.sleep(0.3)
+        self.assertIsNone(room.rover.state()["faces"])
+        self.assertEqual(room.used, [])  # Nothing looks by itself.
+        room.greeter.test()
+        faces = room.rover.state()["faces"]
+        self.assertEqual(faces["look"], [0, 0])
+        self.assertEqual([box[4] for box in faces["boxes"]], [False, False])
+        for box, (_, *there, width) in zip(faces["boxes"], room.people):
+            self.assertEqual(box[2:4], [width, width])
+            place = room.rover.direction(box[0] + width / 2, box[1] + width / 2)
+            self.assertLess(math.dist(place, there), 0.1)
+        time.sleep(1.5)
+        self.assertIsNotNone(room.rover.state()["faces"])
+        self.wait_for(lambda: room.rover.state()["faces"] is None, 0.8)
+        self.assertEqual(room.used, ["look_where"])
+
+    def test_auto_greet_shows_strangers_too_until_they_go(self):
+        room = Room(self, (STRANGER, 10, 0, 0.2))
+        room.greeter.watch(True)
+        self.wait_for(lambda: self.marks(room) == [False])
+        time.sleep(1.2)
+        self.assertEqual(self.marks(room), [False])  # Still there: they don't blink between looks.
+        room.people = []
+        self.wait_for(lambda: self.marks(room) is None, 0.5 + LATE + 0.4)
+        room.people = [(STRANGER, 10, 0, 0.2)]
+        self.wait_for(lambda: self.marks(room))
+        room.greeter.watch(False)
+        self.assertIsNone(self.marks(room))
+        time.sleep(0.6)
+        self.assertIsNone(self.marks(room))
+
+    def test_only_the_face_being_followed_is_marked(self):
+        room = self.following((STRANGER, -12, 0, 0.3), (ADA, 12, 0, 0.2), (BO, 0, 0, 0.1))
+        self.wait_for(lambda: self.marks(room) == [False, True, False])
+        end = time.monotonic() + RECOGNISE_EVERY + 1
+        while time.monotonic() < end:
+            self.assertEqual(self.marks(room), [False, True, False])
+            time.sleep(0.05)
+        room.greeter.watch(True)  # Together there is one set, with the same mark.
+        end = time.monotonic() + 1.5
+        while time.monotonic() < end:
+            self.assertEqual(self.marks(room), [False, True, False])
+            time.sleep(0.05)
+        self.assertEqual([face["name"] for face in room.greeter.test()["seen"]], [None, "Ada", "Bo"])
+        self.assertEqual(self.marks(room), [False, True, False])
+        room.people = [room.people[0], room.people[2]]
+        self.wait_for(lambda: self.marks(room) == [False, False], 1)  # Nobody has taken her place yet.
+
+    def test_strangers_are_outlined_but_not_marked_while_following(self):
+        room = self.following((STRANGER, 10, 0, 0.3))
+        self.wait_for(lambda: self.marks(room) == [False])
+        time.sleep(1.5)
+        self.assertEqual(self.marks(room), [False])
+
+    def test_taken_away_promptly(self):
+        def nobody(room):
+            room.people = []
+
+        def camera(room):
+            room.broken = "no camera"
+
+        def hands(room):
+            room.rover.look(10, 0)
+
+        for change in (nobody, camera, hands, lambda room: room.greeter.follow(False),
+                       lambda room: [room.greeter.remove(person["id"]) for person in room.greeter.people()],
+                       lambda room: room.greeter.pause(True)):
+            with self.subTest(change), mock.patch("rover.faces.log"):
+                room = self.following((ADA, 10, 0, 0.2))
+                self.wait_for(lambda: self.marks(room) == [True])
+                change(room)
+                self.wait_for(lambda: self.marks(room) is None, 0.7)
+                for _ in range(8):
+                    self.assertIsNone(self.marks(room))
+                    time.sleep(0.05)
+                room.greeter.follow(False)
+
+    def test_who_is_there_still_shows_while_following_waits_for_hands(self):
+        room = self.following((ADA, 10, 0, 0.2))
+        self.wait_for(lambda: self.marks(room))
+        room.rover.look(0, 0)
+        self.wait_for(lambda: self.marks(room) is None, 0.5)
+        room.greeter.test()
+        time.sleep(1)
+        self.assertEqual(self.marks(room), [False])
+
+    def test_a_slow_look_holds_nothing_up_and_old_outlines_go(self):
+        room = self.following((ADA, 10, 0, 0.2))
+        self.wait_for(lambda: self.marks(room) == [True])
+        room.ready.clear()
+        used = len(room.used)
+        self.wait_for(lambda: len(room.used) > used)
+        started, slowest = time.monotonic(), 0
+        while time.monotonic() - started < OUTLINE_FOLLOWED + 0.2:
+            asked = time.monotonic()
+            shown = self.marks(room)
+            slowest = max(slowest, time.monotonic() - asked)
+            time.sleep(0.02)
+        self.assertLess(slowest, 0.1)
+        self.assertIsNone(shown)
+        self.assertTrue(room.greeter._engine_lock.locked())  # The look was going on all that time.
+        room.greeter.follow(False)
+        room.ready.set()
+        time.sleep(0.4)
+        self.assertIsNone(self.marks(room))  # It was switched off before the look was done.
+
+    def test_pointing_follows_the_mount_and_the_whole_robot(self):
+        room = Room(self)
+        room.rover.look(30, 0)
+        middle = 0
+        end = time.monotonic() + 0.8
+        while time.monotonic() < end:
+            pan, there = room.rover.pointing()[0], room.camera()[0]
+            self.assertAlmostEqual(pan, there, delta=4)
+            middle += 5 < pan < 25
+            time.sleep(0.005)
+        self.assertGreater(middle, 5)  # It doesn't jump there.
+        rover = simulator.connect()
+        rover.start()
+        self.addCleanup(rover.close)
+        rover.drive(1, 0, 0.5, "tablet", 1, 1)  # Turn right on the spot.
+        self.wait_for(lambda: rover.pointing()[0] < -10)
+        before = rover.pointing()[0]
+        rover.reset_map()  # Outlines must not jump when somebody restarts the map.
+        self.assertAlmostEqual(rover.pointing()[0], before, delta=15)
+        self.assertAlmostEqual(rover._pose[2], 0, delta=0.2)
 
 
 class PracticePersonTest(unittest.TestCase):

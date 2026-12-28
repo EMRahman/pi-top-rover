@@ -1357,8 +1357,8 @@ class PretendEngine:
             raise FaceError("no face")
         return self.prints[photo], photo
 
-    def look(self, picture):
-        return list(self.view)
+    def look_where(self, picture):
+        return [(face, (0.4, 0.4, 0.2, 0.2)) for face in self.view]
 
 
 class GreeterTest(unittest.TestCase):
@@ -1434,12 +1434,12 @@ class GreeterTest(unittest.TestCase):
 
     def test_watching_survives_a_fault(self):
         self.greeter.save("", "Ada", "Hi", b"a")
-        good, self.engine.look = self.engine.look, None
+        good, self.engine.look_where = self.engine.look_where, None
         with self.assertLogs("faces", "ERROR"):
             self.greeter.watch(True)
             time.sleep(0.4)
         self.assertIsNotNone(self.greeter.problem)
-        self.engine.view, self.engine.look = [[1.0, 0.0]], good
+        self.engine.view, self.engine.look_where = [[1.0, 0.0]], good
         time.sleep(0.5)
         self.assertIsNone(self.greeter.problem)
         self.assertEqual(self.said, ["Hi"])

@@ -49,9 +49,9 @@ to the phone.
 | See the keys, or make the arrow keys drive | | **Keys**, above the picture |
 | Refuse to drive into things | **Auto-stop**, on by default | |
 | Show or hide the path lines | **Lines** | |
-| See who's there | **Who's there?** looks once, greets anyone it knows, and shows how sure it is | |
-| Greet people by itself | **Auto greet** looks every second | |
-| Keep someone in view | **Follow face** turns the camera to follow someone it knows | |
+| See who's there | **Who's there?** looks once, greets anyone it knows, and shows how sure it is. Faces have an outline for a couple of seconds | |
+| Greet people by itself | **Auto greet** looks every second, and outlines the faces it sees | |
+| Keep someone in view | **Follow face** turns the camera to follow someone it knows. That person's outline has thick blue corners | |
 | Add or remove people | **Faces** | |
 | Talk | Type at the top. It is spoken and shown on the robot's screen | |
 | Put the robot to sleep | **Sleep** at the top (a moon on a phone). **Wake up** wakes it | |
@@ -250,6 +250,20 @@ move by themselves.
   following again. It leaves the camera where you pointed it until it sees someone to follow.
 - Switching it off puts the camera straight ahead, unless you were the last to turn it.
 - It keeps the camera on, which uses the battery faster. Switch it off when you have finished.
+
+While the robot looks for faces, the page draws a white outline round each one it finds,
+even if it doesn't know them. Thick blue corners show whom the camera is following.
+
+- There are outlines only with **Who's there?**, **Auto greet** and **Follow face**. With
+  all three off, the robot isn't looking for faces.
+- The **Lines** button doesn't change them, and they are never in photos you take.
+- An outline goes away when the robot looks and can't find the face, or stops looking.
+  **Follow face** stops looking for a moment when you turn the camera yourself.
+- With **Auto greet** alone, the robot looks only once a second, so an outline can trail
+  behind someone who is moving. With **Follow face** it keeps up better.
+
+If outlines slide off faces while the camera turns, change `CAMERA_LATE` at the top of
+`rover/robot.py`. Make it bigger if they run ahead of the picture, and smaller if they lag.
 
 If the camera swings from side to side, make `FOLLOW_PART` smaller at the top of
 `rover/robot.py`. If it is too slow to keep up, make it bigger.

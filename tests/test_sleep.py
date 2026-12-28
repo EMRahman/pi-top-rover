@@ -61,10 +61,6 @@ class Engine:
     def learn(self, photo):
         return [1.0], photo
 
-    def look(self, picture):
-        self.looks += 1
-        return [[1.0]]
-
     def look_where(self, picture):
         self.looks += 1
         return [([1.0], (0.7, 0.4, 0.2, 0.2))]
@@ -357,6 +353,23 @@ class SleepTest(unittest.TestCase):
         self.assertEqual(self.sensor.log, ["off"])
         go.set()  # It goes off as soon as it can.
         self.wait_for(lambda: self.camera_log == ["on", "off"])
+
+    def test_outlines_go_with_sleep_even_if_a_look_was_under_way(self):
+        self.rover.greeter.watch(True)
+        self.wait_for(lambda: self.state()["faces"])
+        there, go = self.held_up(self.engine, "look_where")
+        self.assertTrue(there.wait(1))
+        self.rover.sleep()
+        self.assertIsNone(self.state()["faces"])
+        go.set()
+        time.sleep(0.2)
+        self.assertIsNone(self.rover.greeter.outlines())
+        looks = self.engine.looks
+        for _ in range(5):
+            self.assertIsNone(self.state()["faces"])
+        self.assertEqual((self.engine.looks, self.camera_log), (looks, ["on", "off"]))  # Asking wakes nothing.
+        self.wake()
+        self.wait_for(lambda: self.state()["faces"])
 
     def test_a_picture_someone_is_waiting_for_ends_with_sleep(self):
         feed = CameraFeed(lambda store: lambda: None)  # On, but never sends anything.

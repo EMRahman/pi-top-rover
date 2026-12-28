@@ -39,6 +39,13 @@ UNSURE_EVERY = 0.5  # or between tries when that isn't clear.
 GONE_AFTER = 1.5  # Seconds out of sight before the camera goes back to the middle,
 CENTRE_TIME = 1.5  # and what that takes. Faces can't be placed on the way.
 SAME_PLACE = 12  # degrees; a face this near where one just was is taken to be the same.
+
+# The outlines round faces on the page. The next look replaces them. If it is late, they
+# go anyway, this many seconds after the picture that they came from.
+OUTLINE_FOLLOWED = 1.5
+OUTLINE_GREETED = 2.5
+OUTLINE_ASKED = 2.0  # After Who's there?, which looks only once: seconds from its answer.
+
 MAX_PEOPLE = 50
 MAX_PHOTOS = 10  # per person
 MAX_PIXELS = 25_000_000
@@ -83,14 +90,15 @@ class FaceEngine:
         x, y, width, height = (float(n) for n in face[:4])
         return x / image.width, y / image.height, width / image.width, height / image.height
 
-    def look(self, image):
-        """Face prints of everyone in a camera picture."""
-        return [face for face, _ in self.look_where(image)]
-
     def look_where(self, image):
-        """The same, with where each face is: x, y, width and height, as parts of the picture."""
+        """The face print of everyone in a camera picture, and where each face is.
+
+        That is x, y, width and height, as parts of the picture. Only the four biggest
+        faces get a print, as it takes time. The others have None.
+        """
         image, pixels, faces = self._find(image, 640)
-        return [(self._print(pixels, face), self._box(image, face)) for face in faces[:4]]
+        return [(self._print(pixels, face) if i < 4 else None, self._box(image, face))
+                for i, face in enumerate(faces)]
 
     def find(self, image):
         """Only where the faces are, not whose. Much quicker, as the picture is made smaller."""
@@ -171,6 +179,9 @@ class Greeter:
         self._recognised_at = 0.0  # When faces were last looked at closely.
         self._rest_until = 0.0
         self._last_picture = None
+        self._outline_lock = threading.Lock()  # Only ever held for a moment, never during a look.
+        self._outlines = None  # What outlines() gives, until when, and which kind of look it was.
+        self._outline_turn = 0  # Goes up when they are taken away, to refuse looks from before that.
         self.problem = None
         self.warning = None
         self._can_save = True
@@ -280,6 +291,7 @@ class Greeter:
             except OSError:
                 raise FaceError("I couldn't remove this person. Try again.")
             self._last_seen.pop(key, None)
+            self._take_outlines_away()  # With nobody left to know, it stops looking.
             path = self._folder / (key + ".jpg")
             if path.exists():
                 path.unlink()
@@ -292,21 +304,19 @@ class Greeter:
                 self._engine = self._make_engine()
             return job(self._engine)
 
-    def _look(self):
-        """Who is in front of the camera: [(key or None, how alike), ...]"""
+    def _take(self):
+        """The newest camera picture, and what _outline() needs to know about it."""
+        turn = self._outline_turn
         picture = self._picture()
         if picture is None:
             raise FaceError("There is no camera picture to check")
-        prints = self._use_engine(lambda engine: engine.look(picture))
-        with self._lock:
-            return [self._match(face) for face in prints]
+        return picture, (turn, time.monotonic(), self._mount.pointing() if self._mount else (0.0, 0.0))
 
-    def _look_where(self, picture):
-        """Who is in a picture, and which way each is: [(key or None, direction), ...]"""
+    def _look(self, picture):
+        """Who is in a picture: [(key or None, how alike), ...], and the boxes round all the faces."""
         seen = self._use_engine(lambda engine: engine.look_where(picture))
         with self._lock:
-            keys = [self._match(face)[0] for face, _ in seen]
-        return [(key, self._direction(box)) for key, (_, box) in zip(keys, seen)]
+            return [self._match(face) for face, _ in seen if face is not None], [box for _, box in seen]
 
     def _direction(self, box):
         x, y, width, height = box
@@ -332,7 +342,14 @@ class Greeter:
         if not self.people():
             raise FaceError("The robot doesn't know anyone yet. Add someone in Faces")
         seen, greeted = [], set()
-        for key, likeness in self._look():
+        picture, taken = self._take()
+        people, boxes = self._look(picture)
+        followed = None
+        if self.following and self._target:
+            theirs = [i for i, (key, _) in enumerate(people) if key == self._target]
+            followed = min(theirs, key=lambda i: self._how_far(self._direction(boxes[i])), default=None)
+        self._outline("asked", taken, boxes, followed)
+        for key, likeness in people:
             with self._lock:
                 name = self._people[key]["name"] if key in self._people else None
             seen.append({"name": name, "likeness": round(likeness, 2)})
@@ -341,6 +358,38 @@ class Greeter:
                 self._last_seen[key] = time.monotonic()
                 self._greet(key)
         return {"seen": seen, "needed": SAME_PERSON}
+
+    # --- Outlines round the faces, for the page -------------------------------
+
+    def outlines(self):
+        """The faces in the newest look, or None. This never waits for a look to finish.
+
+        "at" is when that picture came, "look" is which way the camera pointed in it, and
+        "boxes" has x, y, width and height as parts of the picture, and whether the camera
+        is following that face.
+        """
+        with self._outline_lock:
+            if self._outlines is None or time.monotonic() > self._outlines[1]:
+                return None
+            return self._outlines[0]
+
+    def _outline(self, kind, taken, boxes, followed=None):
+        """Show the faces found in a picture. kind is "followed", "greeted" or "asked"."""
+        turn, when, look = taken
+        until = {"followed": when + OUTLINE_FOLLOWED, "greeted": when + OUTLINE_GREETED,
+                 "asked": time.monotonic() + OUTLINE_ASKED}[kind]
+        shown = {"at": round(when, 3), "look": [round(angle, 2) for angle in look],
+                 "boxes": [[round(part, 4) for part in box] + [i == followed] for i, box in enumerate(boxes)]}
+        with self._outline_lock:
+            if turn == self._outline_turn and not self._paused:
+                self._outlines = (shown, until, kind) if boxes else None
+
+    def _take_outlines_away(self, kind=None):
+        """Now, and also those of a look that hasn't finished. Given a kind, only that kind."""
+        with self._outline_lock:
+            if kind is None or self._outlines and self._outlines[2] == kind:
+                self._outlines = None
+                self._outline_turn += 1
 
     # --- Automatic greeting and following ------------------------------------
 
@@ -368,6 +417,7 @@ class Greeter:
             elif not on:
                 self._watching.clear()
                 self.problem = None
+                self._take_outlines_away()
             self._wake_or_rest()
 
     def follow(self, on):
@@ -380,6 +430,7 @@ class Greeter:
             elif not on and self.following:
                 self._following.clear()
                 self.problem = None
+                self._take_outlines_away()
                 self._mount.stop_following()
             self._wake_or_rest()
 
@@ -387,6 +438,7 @@ class Greeter:
         """Take no pictures while the robot is asleep. The switches stay as they are."""
         with self._switching:
             self._paused, self._resumed = on, not on
+            self._take_outlines_away()
             self._wake_or_rest()
 
     def _wake_or_rest(self):
@@ -404,6 +456,7 @@ class Greeter:
                 if not self.people() or self._check(started):
                     self.problem = None
             except Exception as error:
+                self._take_outlines_away()
                 if self._paused:
                     continue  # The camera went to sleep during the look.
                 if self.problem is None:
@@ -421,27 +474,31 @@ class Greeter:
         follow = self.following and now >= self._rest_until and self._mount.can_follow()
         if not follow:
             self._target = None
+            self._take_outlines_away("followed")
         greet = self.watching and (not self.following or now >= self._greet_at)
         if greet:
             self._greet_at = now + self._every
         if not follow:
             if greet:
-                self._greet_new_arrivals([key for key, _ in self._look()])
+                picture, taken = self._take()
+                people, boxes = self._look(picture)
+                self._outline("greeted", taken, boxes)
+                self._greet_new_arrivals([key for key, _ in people])
             return greet
 
-        picture = self._picture()
-        if picture is None:
-            raise FaceError("There is no camera picture to check")
+        picture, taken = self._take()
         fresh, self._last_picture = picture is not self._last_picture, picture
         if not (fresh or greet):
             return True
-        place, closely = (None, True) if greet else self._find_again(picture, now)
+        boxes, places, place, closely = ([], [], None, True) if greet else self._find_again(picture, now)
         if closely:
-            seen = self._look_where(picture)
+            people, boxes = self._look(picture)
+            places = [self._direction(box) for box in boxes]
             self._recognised_at = now
             if greet:
-                self._greet_new_arrivals([key for key, _ in seen])
-            place = self._choose(seen)
+                self._greet_new_arrivals([key for key, _ in people])
+            place = self._choose([(key, place) for (key, _), place in zip(people, places)])
+        self._outline("followed", taken, boxes, None if place is None else places.index(place))
         if place is not None and fresh:  # Turning twice for one picture would go too far.
             with self._switching:
                 if self.following:  # It may have been switched off during the look.
@@ -450,16 +507,18 @@ class Greeter:
         return True
 
     def _find_again(self, picture, now):
-        """Which way the person being followed is, and whether to look closely to be sure."""
+        """Find the faces: their boxes, which way each is, which way the person being followed is,
+        and whether to look closely to be sure."""
         since = now - self._recognised_at
         if self._target and self._sure and since >= RECOGNISE_EVERY:
-            return None, True
-        places = [self._direction(box) for box in self._use_engine(lambda engine: engine.find(picture))]
+            return [], [], None, True
+        boxes = self._use_engine(lambda engine: engine.find(picture))
+        places = [self._direction(box) for box in boxes]
         if places and self._target and self._sure and now - self._seen_at < UNSURE_EVERY:
             nearest = min(places, key=self._how_far)
             if self._how_far(nearest) < SAME_PLACE:
-                return nearest, False
-        return None, bool(places) and since >= (UNSURE_EVERY if self._target else CHECK_EVERY)
+                return boxes, places, nearest, False
+        return boxes, places, None, bool(places) and since >= (UNSURE_EVERY if self._target else CHECK_EVERY)
 
     def _how_far(self, place):
         return math.hypot(place[0] - self._place[0], place[1] - self._place[1])

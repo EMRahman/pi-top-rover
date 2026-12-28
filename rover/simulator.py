@@ -238,9 +238,6 @@ class PretendFaces:
         self._person.since = time.monotonic()
         return self._print, photo
 
-    def look(self, picture):
-        return [face for face, _ in self.look_where(picture)]
-
     def look_where(self, picture):
         return [(self._print, box) for box in picture]
 

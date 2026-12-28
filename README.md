@@ -1,3 +1,5 @@
+![The rover, and the page that drives it on a laptop and a phone: live video with distance lines, a map, and pads for driving and turning the camera](docs/splash.jpg)
+
 # pi-top rover
 
 Drive a pi-top [4] robot from a phone or tablet, with live video, obstacle
@@ -10,6 +12,7 @@ you can try it without a robot.
 | `examples/` | `robot_moves.py`, a small first program: type a command, the robot makes one short move |
 | `systemd/` | Starts the program when the Pi starts, if you want that |
 | `tests/` | Tests, which need no robot |
+| `docs/` | The picture above |
 | `data/` | Made on the robot: saved faces, face models, settings and the PIN. Git ignores it |
 
 ## Drive it from a tablet

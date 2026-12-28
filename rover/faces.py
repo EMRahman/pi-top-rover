@@ -1,4 +1,4 @@
-"""Recognises people the robot has met, and greets them.
+"""Recognises people the robot has met, greets them, and turns the camera to follow them.
 
 Photos are turned into lists of numbers ("face prints") on the robot itself.
 Only the prints, a small picture of each face, and the greetings are kept, in
@@ -30,6 +30,15 @@ SAME_PERSON = 0.363
 
 CHECK_EVERY = 1.0  # Seconds between looks while automatic greeting is on.
 GREET_AGAIN_AFTER = 60.0  # Someone must be out of sight this long.
+
+# Following a face. Finding faces is much quicker than recognising them, so that is
+# done often, and recognising only now and then.
+FOLLOW_EVERY = 0.2  # Seconds between looks while following.
+RECOGNISE_EVERY = 2.0  # Seconds before checking that it is still the same person,
+UNSURE_EVERY = 0.5  # or between tries when that isn't clear.
+GONE_AFTER = 1.5  # Seconds out of sight before the camera goes back to the middle,
+CENTRE_TIME = 1.5  # and what that takes. Faces can't be placed on the way.
+SAME_PLACE = 12  # degrees; a face this near where one just was is taken to be the same.
 MAX_PEOPLE = 50
 MAX_PHOTOS = 10  # per person
 MAX_PIXELS = 25_000_000
@@ -69,10 +78,24 @@ class FaceEngine:
         numbers = self._recogniser.feature(aligned).flatten()
         return [float(n) for n in numbers / self._numpy.linalg.norm(numbers)]
 
+    @staticmethod
+    def _box(image, face):
+        x, y, width, height = (float(n) for n in face[:4])
+        return x / image.width, y / image.height, width / image.width, height / image.height
+
     def look(self, image):
         """Face prints of everyone in a camera picture."""
-        _, pixels, faces = self._find(image, 640)
-        return [self._print(pixels, face) for face in faces[:4]]
+        return [face for face, _ in self.look_where(image)]
+
+    def look_where(self, image):
+        """The same, with where each face is: x, y, width and height, as parts of the picture."""
+        image, pixels, faces = self._find(image, 640)
+        return [(self._print(pixels, face), self._box(image, face)) for face in faces[:4]]
+
+    def find(self, image):
+        """Only where the faces are, not whose. Much quicker, as the picture is made smaller."""
+        image, _, faces = self._find(image, 320)
+        return [self._box(image, face) for face in faces]
 
     def learn(self, photo):
         """The face print, and a small picture, of the one person in a photo."""
@@ -118,10 +141,10 @@ def valid_people(people):
 
 
 class Greeter:
-    """Remembers people, and greets them when the camera sees them."""
+    """Remembers people, and greets or follows them when the camera sees them."""
 
     def __init__(self, picture, say, make_engine=FaceEngine, folder=DATA / "faces",
-                 every=CHECK_EVERY, again_after=GREET_AGAIN_AFTER):
+                 every=CHECK_EVERY, again_after=GREET_AGAIN_AFTER, mount=None):
         self._picture = picture  # Returns the newest camera picture, or None.
         self._say = say
         self._make_engine = make_engine
@@ -133,7 +156,19 @@ class Greeter:
         self._lock = threading.Lock()
         self._people = {}
         self._last_seen = {}
+        self._mount = mount  # What turns the camera: the Rover.
+        self._switching = threading.Lock()  # Held to change a switch, or to turn the camera.
         self._watching = threading.Event()
+        self._following = threading.Event()
+        self._busy = threading.Event()  # Either of them is on.
+        self._greet_at = 0.0
+        self._target = None  # Who is being followed.
+        self._sure = False  # The last close look recognised them.
+        self._seen_at = 0.0  # When they were last in sight,
+        self._place = (0.0, 0.0)  # and which way.
+        self._recognised_at = 0.0  # When faces were last looked at closely.
+        self._rest_until = 0.0
+        self._last_picture = None
         self.problem = None
         self.warning = None
         self._can_save = True
@@ -264,6 +299,17 @@ class Greeter:
         with self._lock:
             return [self._match(face) for face in prints]
 
+    def _look_where(self, picture):
+        """Who is in a picture, and which way each is: [(key or None, direction), ...]"""
+        seen = self._use_engine(lambda engine: engine.look_where(picture))
+        with self._lock:
+            keys = [self._match(face)[0] for face, _ in seen]
+        return [(key, self._direction(box)) for key, (_, box) in zip(keys, seen)]
+
+    def _direction(self, box):
+        x, y, width, height = box
+        return self._mount.direction(x + width / 2, y + height / 2)
+
     def _match(self, face):
         best, likeness = None, 0.0
         for key, person in self._people.items():
@@ -294,36 +340,139 @@ class Greeter:
                 self._greet(key)
         return {"seen": seen, "needed": SAME_PERSON}
 
-    # --- Automatic greeting -------------------------------------------------
+    # --- Automatic greeting and following ------------------------------------
 
     @property
     def watching(self):
         return self._watching.is_set()
 
+    @property
+    def following(self):
+        return self._following.is_set()
+
+    @property
+    def follow_problem(self):
+        """Why nobody can be followed, if something is wrong."""
+        if not self._people:
+            return "The robot doesn't know anyone yet. Add someone in Faces"
+        return self.problem
+
     def watch(self, on):
-        if on and not self.watching:
-            self._last_seen.clear()
-            self._watching.set()
-        elif not on:
-            self._watching.clear()
-            self.problem = None
+        with self._switching:
+            if on and not self.watching:
+                self._last_seen.clear()
+                self._greet_at = 0.0
+                self._watching.set()
+            elif not on:
+                self._watching.clear()
+                self.problem = None
+            self._wake_or_rest()
+
+    def follow(self, on):
+        """Turn the camera to keep someone it knows in view. This never drives the wheels."""
+        with self._switching:
+            if on and not self.following:
+                self._target = None
+                self._rest_until = 0.0
+                self._following.set()
+            elif not on and self.following:
+                self._following.clear()
+                self.problem = None
+                self._mount.stop_following()
+            self._wake_or_rest()
+
+    def _wake_or_rest(self):
+        if self.watching or self.following:
+            self._busy.set()
+        else:
+            self._busy.clear()
+            self._last_picture = None
 
     def _watch(self):
         while True:
-            self._watching.wait()
+            self._busy.wait()
             started = time.monotonic()
             try:
-                if self.people():
-                    self._greet_new_arrivals()
-                self.problem = None
+                if not self.people() or self._check(started):
+                    self.problem = None
             except Exception as error:
                 if self.problem is None:
                     log.exception("Could not check for faces; retrying")
                 self.problem = str(error) or type(error).__name__
-            time.sleep(max(0.2, self._every - (time.monotonic() - started)))
+            self._centre_if_gone()
+            spent = time.monotonic() - started
+            if self.following and self.problem is None:
+                time.sleep(max(0.1, FOLLOW_EVERY - spent))  # Leave time for the video.
+            else:
+                time.sleep(max(0.2, self._every - spent))
 
-    def _greet_new_arrivals(self):
-        for key, _ in self._look():
+    def _check(self, now):
+        """Look once, for greeting and following together. False if there was no need to."""
+        follow = self.following and now >= self._rest_until and self._mount.can_follow()
+        if not follow:
+            self._target = None
+        greet = self.watching and (not self.following or now >= self._greet_at)
+        if greet:
+            self._greet_at = now + self._every
+        if not follow:
+            if greet:
+                self._greet_new_arrivals([key for key, _ in self._look()])
+            return greet
+
+        picture = self._picture()
+        if picture is None:
+            raise FaceError("There is no camera picture to check")
+        fresh, self._last_picture = picture is not self._last_picture, picture
+        if not (fresh or greet):
+            return True
+        place, closely = (None, True) if greet else self._find_again(picture, now)
+        if closely:
+            seen = self._look_where(picture)
+            self._recognised_at = now
+            if greet:
+                self._greet_new_arrivals([key for key, _ in seen])
+            place = self._choose(seen)
+        if place is not None and fresh:  # Turning twice for one picture would go too far.
+            with self._switching:
+                if self.following:  # It may have been switched off during the look.
+                    self._seen_at, self._place = now, place
+                    self._mount.turn_towards(*place)
+        return True
+
+    def _find_again(self, picture, now):
+        """Which way the person being followed is, and whether to look closely to be sure."""
+        since = now - self._recognised_at
+        if self._target and self._sure and since >= RECOGNISE_EVERY:
+            return None, True
+        places = [self._direction(box) for box in self._use_engine(lambda engine: engine.find(picture))]
+        if places and self._target and self._sure and now - self._seen_at < UNSURE_EVERY:
+            nearest = min(places, key=self._how_far)
+            if self._how_far(nearest) < SAME_PLACE:
+                return nearest, False
+        return None, bool(places) and since >= (UNSURE_EVERY if self._target else CHECK_EVERY)
+
+    def _how_far(self, place):
+        return math.hypot(place[0] - self._place[0], place[1] - self._place[1])
+
+    def _choose(self, seen):
+        """Stay with the same person. With nobody to follow, take the biggest face it knows."""
+        if self._target is None:
+            self._target, place = next(((key, place) for key, place in seen if key), (None, None))
+        else:
+            place = min((place for key, place in seen if key == self._target), key=self._how_far, default=None)
+        self._sure = place is not None
+        return place
+
+    def _centre_if_gone(self):
+        with self._switching:
+            now = time.monotonic()
+            if self.following and now - self._seen_at > GONE_AFTER:
+                self._target = None
+                if self._mount.stop_following():
+                    self._rest_until = now + CENTRE_TIME
+
+    def _greet_new_arrivals(self, keys):
+        for key in keys:
             if key is None or not self.watching:
                 continue
             now = time.monotonic()

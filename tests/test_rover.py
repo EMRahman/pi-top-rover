@@ -752,7 +752,7 @@ class WebTest(unittest.TestCase):
             for path in ("/state", "/frame?after=0", "/faces", "/faces/photo?id=x", "/nothing"):
                 self.assertEqual(self.call("GET", path)[0], 401, path)
             for path in ("/drive", "/look", "/say", "/guide", "/auto-stop", "/reset-map", "/turn-off", "/faces",
-                         "/faces/remove", "/faces/test", "/faces/watch", "/pin/"):
+                         "/faces/remove", "/faces/test", "/faces/watch", "/faces/follow", "/pin/"):
                 self.assertEqual(self.call("POST", path, "{}")[0], 401, path)
             self.assertEqual(self.call("GET", "/")[0], 200)  # The page itself, to type the PIN on.
         self.assertEqual(self.rover._wanted_drive, STOPPED)
@@ -925,7 +925,15 @@ class WebTest(unittest.TestCase):
         self.assertEqual(post("/faces", name="Bo")[0], 400)
         post("/faces/watch", on=True)
         self.assertTrue(json.loads(self.call("GET", "/state")[1])["greeting"])
+        self.assertFalse(json.loads(self.call("GET", "/state")[1])["following"])
+        self.assertEqual(post("/faces/follow", on=True)[0], 200)
+        state = json.loads(self.call("GET", "/state")[1])
+        self.assertTrue(state["following"] and state["greeting"])
         post("/faces/watch", on=False)
+        state = json.loads(self.call("GET", "/state")[1])
+        self.assertTrue(state["following"] and not state["greeting"])
+        post("/faces/follow", on=False)
+        self.assertFalse(json.loads(self.call("GET", "/state")[1])["following"])
         post("/faces/remove", id=answer["id"])
         self.assertEqual(json.loads(self.call("GET", "/faces")[1]), {"people": []})
         self.assertEqual(self.call("GET", "/faces/photo?id=" + answer["id"])[0], 404)

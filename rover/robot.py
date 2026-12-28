@@ -53,6 +53,13 @@ SERVO_SCALE = 0.87  # The camera turns this much of the angle a servo is given.
 TILT_DIP = 10
 TILT_PAUSE = 0.3  # Seconds without a change before doing that.
 
+# Following a face. The mount takes time to move and pictures arrive late, so each
+# step is only part of the way: a bigger part is quicker, but may swing about.
+FOLLOW_PART = 0.3  # How much of the way to the face to turn in one step.
+FOLLOW_STEP = 10  # degrees; the most to turn in one step
+FOLLOW_NEAR = 4  # degrees; a face this near the middle is near enough
+HANDS_OFF = 4.0  # Seconds to leave the camera alone after a person has turned it.
+
 TURN_SCALE = 0.7  # Below 1 makes turning gentler than driving.
 
 # The tablet repeats its drive command while a finger is down. If nothing
@@ -61,7 +68,7 @@ DRIVE_TIMEOUT = 0.6
 STOP_TIMEOUT = 1.0  # How long to wait for the motors before refusing to turn off.
 
 # To save the battery, the camera and the eyes on the little screen go off when no
-# page or greeting has used them for this many seconds.
+# page, greeting or following has used them for this many seconds.
 CAMERA_IDLE = 30.0
 READ_TIME = 4.0  # Seconds to show typed words on the little screen, at least.
 
@@ -93,6 +100,7 @@ GUIDE_FILE = DATA / "guide.json"
 # The pi-top camera's lens at 640 x 480, as measured by pi-top for their SDK:
 # focal lengths, centre, then the five distortion numbers OpenCV uses.
 LENS = [480.756, 478.978, 327.488, 242.536, -0.379979, 0.137423, 0.003452, -0.001708, 0.082091]
+LENS_SIZE = (640, 480)
 
 
 def clamp(value, limit):
@@ -147,6 +155,9 @@ class Rover:
         self._applied_look = None
         self._settle_at = None  # When to take up the slack in the tilt joint.
         self._dipped = False
+        self._following = False  # Following a face was the last thing to turn the camera.
+        self._hands_off_until = 0.0
+        self._slack = False  # The tilt joint needs a nod once following ends.
 
         self._wheels = None
         self._pose = (0.0, 0.0, 0.0)  # metres forward, metres left, radians left
@@ -217,10 +228,64 @@ class Rover:
             return self._is_over(client, press)
 
     def look(self, pan, tilt):
-        """Point the camera: pan is degrees left, tilt is degrees up."""
+        """Point the camera, for a person: pan is degrees left, tilt is degrees up."""
         with self._lock:
             self._wanted_look = (clamp(pan, PAN_LIMIT), clamp(tilt, TILT_LIMIT))
+            self._following = False
+            self._hands_off_until = time.monotonic() + HANDS_OFF
         self._wake.set()
+
+    # --- Called when following a face ---------------------------------------
+
+    def can_follow(self):
+        """Is the camera mount working, and has nobody just used it?"""
+        with self._lock:
+            return self._may_follow()
+
+    def _may_follow(self):
+        return (self._pan_tilt is not None and "pan_tilt" not in self._problems
+                and time.monotonic() >= self._hands_off_until)
+
+    def direction(self, across, down):
+        """Which way a place in the picture is, in degrees left and up of straight ahead.
+
+        across and down go from 0 to 1. How the lens bends things is left out: it only
+        matters near the edges, and the next steps put it right.
+        """
+        fx, fy, middle_x, middle_y = self._lens[:4]
+        with self._lock:
+            pan, tilt = self._wanted_look
+        return (pan - math.degrees(math.atan((across * LENS_SIZE[0] - middle_x) / fx)),
+                tilt - math.degrees(math.atan((down * LENS_SIZE[1] - middle_y) / fy)))
+
+    def turn_towards(self, pan, tilt):
+        """Turn the camera some of the way to a face. A person's own choice comes first."""
+        def step(now, there, limit):
+            if abs(there - now) < FOLLOW_NEAR:
+                return now
+            return clamp(now + clamp((there - now) * FOLLOW_PART, FOLLOW_STEP), limit)
+
+        with self._lock:
+            if not self._may_follow():
+                return
+            wanted = (step(self._wanted_look[0], pan, PAN_LIMIT), step(self._wanted_look[1], tilt, TILT_LIMIT))
+            if wanted == self._wanted_look:
+                return
+            self._wanted_look = wanted
+            self._following = True
+        self._wake.set()
+
+    def stop_following(self):
+        """Look straight ahead again, unless a person has pointed the camera since. True if it moves."""
+        with self._lock:
+            if not self._following:
+                return False
+            self._following = False
+            self._wanted_look = (0.0, 0.0)
+        self._wake.set()
+        return True
+
+    # ------------------------------------------------------------------------
 
     def say(self, text, greeting=False):
         if self.voice is not None:
@@ -238,7 +303,7 @@ class Rover:
         """What the little screen should show now. None: leave it to pi-top's menu."""
         now = time.monotonic()
         in_use = self._used_at is not None and now - self._used_at < CAMERA_IDLE
-        if self._closing or not (in_use or self.greeter and self.greeter.watching):
+        if self._closing or not (in_use or self.greeter and (self.greeter.watching or self.greeter.following)):
             return None
         mood, words = "surprised" if self._blocked else "normal", None
         if self._saying:
@@ -349,6 +414,7 @@ class Rover:
                 "turning_off": self._turning_off,
                 "guide": dict(self._guide, lens=self._lens, turn=self._turn_radius()),
                 "greeting": bool(self.greeter and self.greeter.watching),
+                "following": bool(self.greeter and self.greeter.following),
                 "face_warning": self.greeter.warning if self.greeter else None,
                 "waking": bool(self.camera and self.camera.waking),
                 "problems": problems,
@@ -361,6 +427,12 @@ class Rover:
                 problems[name] = problem
         if self.greeter and self.greeter.problem:
             problems["faces"] = self.greeter.problem
+        if self.greeter and self.greeter.following:
+            problem = self.greeter.follow_problem
+            if "pan_tilt" in problems:
+                problem = "The camera can't turn ({})".format(problems["pan_tilt"])
+            if problem:
+                problems["follow"] = problem
         return result
 
     def _turn_radius(self):
@@ -462,15 +534,21 @@ class Rover:
         if self._pan_tilt is None:
             return
         with self._lock:
-            wanted = self._wanted_look
+            wanted, following = self._wanted_look, self._following
         now = time.monotonic()
         pan, tilt = wanted
-        if wanted != self._applied_look:
+        if following:
+            # Nodding after every step would shake the picture. Do it once, afterwards.
+            if wanted != self._applied_look or self._settle_at is not None:
+                self._slack = True
+                self._point(pan, tilt)
+                self._applied_look, self._settle_at = wanted, None
+        elif wanted != self._applied_look or self._slack:
             before = self._applied_look
             self._point(pan, tilt)
-            if before is None or tilt < before[1] or self._settle_at is not None:
+            if before is None or tilt < before[1] or self._settle_at is not None or self._slack:
                 self._settle_at, self._dipped = now + TILT_PAUSE, False
-            self._applied_look = wanted
+            self._applied_look, self._slack = wanted, False
         elif self._settle_at is not None and now >= self._settle_at:
             if self._dipped:
                 self._point(pan, tilt)
@@ -812,7 +890,7 @@ def connect():
             "distance", make_distance_reader(), DISTANCE_CHECK_EVERY)),
         problems=problems,
     )
-    rover.greeter = attempt("faces", lambda: Greeter(rover.camera.latest, rover.greet))
+    rover.greeter = attempt("faces", lambda: Greeter(rover.camera.latest, rover.greet, mount=rover))
     with rover._lock:
         rover._problems.update(problems)
     rover.screen = Face(rover.expression)

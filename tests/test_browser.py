@@ -293,6 +293,36 @@ class BrowserTest(unittest.TestCase):
                 assert_turns(False)
                 self.browser("click", "#showLines")
 
+    def test_follow_face_switch(self):
+        pressed = "document.getElementById('followFace').getAttribute('aria-pressed')"
+        notice = "document.getElementById('notice').textContent"
+        self.assertEqual(self.page(pressed), "false")
+        self.browser("click", "#followFace")
+        self.wait_for(lambda: self.rover.greeter.following)
+        self.wait_for(lambda: "Can't follow anyone: The robot doesn't know anyone yet" in self.page(notice))
+        self.rover.greeter.save("", "Ada", "Hi", b"photo")
+        self.wait_for(lambda: self.rover._following)  # The pretend person is above the middle.
+        self.wait_for(lambda: self.page("document.querySelector('#lift output').textContent").endswith("° up"))
+        self.assertNotIn("Can't follow", self.page(notice))
+        self.assertEqual(self.page(pressed), "true")
+        self.assertEqual(self.page("document.getElementById('greet').getAttribute('aria-pressed')"), "false")
+
+        self.press(LEFT)  # A person turning the camera wins.
+        self.wait_for(lambda: self.rover._wanted_look[0] > 10)
+        self.release(LEFT)
+        time.sleep(0.3)
+        look = self.rover._wanted_look
+        time.sleep(1)
+        self.assertEqual(self.rover._wanted_look, look)
+        self.press(("KeyC", "c"))
+        self.release(("KeyC", "c"))
+        self.wait_for(lambda: self.rover._wanted_look == (0, 0))
+
+        self.rover.greeter.follow(False)  # As if from another page.
+        self.wait_for(lambda: self.page(pressed) == "false")
+        self.assertEqual(self.wheels(), (0, 0))
+        self.assertEqual(self.told, [])
+
     def test_release_on_the_pin_page(self):
         cookie, self.pin.cookie = self.pin.cookie, "changed"
         self.press(W)

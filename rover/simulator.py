@@ -21,6 +21,7 @@ POSTS = [
 ]
 FIELD_OF_VIEW = math.radians(60)
 WIDTH, HEIGHT = 640, 480
+FOCAL = WIDTH / 2 / math.tan(FIELD_OF_VIEW / 2)
 
 
 class Motor:
@@ -68,13 +69,52 @@ class Drive:
 class Servo:
     angle_range = (-90, 90)
     target_speed = 50
-    target_angle = 0
+
+    def __init__(self):
+        self._from = self._target = 0
+        self._since = time.monotonic()
+
+    @property
+    def target_angle(self):
+        return self._target
+
+    @target_angle.setter
+    def target_angle(self, angle):
+        self._from, self._since, self._target = self.angle, time.monotonic(), angle
+
+    @property
+    def angle(self):
+        """Where it has got to. Like a real one, it takes time to turn."""
+        turned = self.target_speed * (time.monotonic() - self._since)
+        return self._from + max(-turned, min(turned, self._target - self._from))
 
 
 class PanTilt:
     def __init__(self):
         self.pan_servo = Servo()
         self.tilt_servo = Servo()
+
+
+class Person:
+    """Someone who walks about in the room, goes away for a while, and comes back."""
+
+    DISTANCE = 1.4  # metres from where the robot starts
+    HEAD = 0.4  # metres above the camera
+    # Seconds since they came in, and which way they are then, in degrees left.
+    WALK = [(0, 0), (4, 0), (8, 40), (10, 40), (16, -40), (18, -40), (22, 0), (29, 150), (35, 150), (42, 0)]
+
+    def __init__(self):
+        self.since = None  # Nobody is there until someone is added in Faces.
+
+    def place(self):
+        """Metres forward and left of where the robot started, or None."""
+        if self.since is None:
+            return None
+        now = (time.monotonic() - self.since) % self.WALK[-1][0]
+        for (start, a), (end, b) in zip(self.WALK, self.WALK[1:]):
+            if now < end:
+                angle = math.radians(a + (b - a) * (now - start) / (end - start))
+                return self.DISTANCE * math.cos(angle), self.DISTANCE * math.sin(angle)
 
 
 class Camera:
@@ -87,24 +127,59 @@ class Camera:
     def __init__(self, pan_tilt):
         self._pan_tilt = pan_tilt
         self.rover = None
+        self.person = Person()
+
+    def _see(self, there_x, there_y):
+        """Where something in the room is: how far, pixels across, and pixels in a metre."""
+        x, y, heading = self.rover._pose
+        facing = heading + math.radians(self._pan_tilt.pan_servo.angle * SERVO_SCALE)
+        dx, dy = there_x - x, there_y - y
+        depth = dx * math.cos(facing) + dy * math.sin(facing)
+        left = -dx * math.sin(facing) + dy * math.cos(facing)
+        if depth <= 0.15:
+            return None
+        return depth, WIDTH / 2 - left * FOCAL / depth, FOCAL / depth
+
+    def _horizon(self):
+        return HEIGHT / 2 + FOCAL * math.tan(math.radians(-self._pan_tilt.tilt_servo.angle * SERVO_SCALE))
+
+    def faces(self):
+        """The boxes round the faces in view, as FaceEngine.find() gives them."""
+        place = self.person.place()
+        seen = place and self._see(*place)
+        if not seen:
+            return []
+        _, across, scale = seen
+        down = self._horizon() - Person.HEAD * scale
+        if not (0 < across < WIDTH and 0 < down < HEIGHT):
+            return []
+        half = 0.09 * scale
+        return [((across - half) / WIDTH, (down - half) / HEIGHT, 2 * half / WIDTH, 2 * half / HEIGHT)]
+
+    def _draw_person(self, across, horizon, scale):
+        head, size = horizon - Person.HEAD * scale, 0.1 * scale
+        return (
+            '<g><rect x="{:.1f}" y="{:.1f}" width="{:.1f}" height="{:.1f}" rx="{:.1f}" fill="#3b6ea5"/>'
+            '<circle cx="{:.1f}" cy="{:.1f}" r="{:.1f}" fill="#f2c9a1"/>'
+            '<circle cx="{:.1f}" cy="{y:.1f}" r="{r:.1f}"/><circle cx="{:.1f}" cy="{y:.1f}" r="{r:.1f}"/></g>'
+        ).format(across - 1.3 * size, head + size, 2.6 * size, 0.42 * scale, 0.6 * size, across, head, size,
+                 across - 0.35 * size, across + 0.35 * size, y=head - 0.1 * size, r=0.12 * size)
 
     def frame(self, after, timeout=1.0):
         time.sleep(1 / 20)
-        x, y, heading = self.rover._pose
-        facing = heading + math.radians(self._pan_tilt.pan_servo.target_angle * SERVO_SCALE)
-        tilt = math.radians(-self._pan_tilt.tilt_servo.target_angle * SERVO_SCALE)
-        focal = WIDTH / 2 / math.tan(FIELD_OF_VIEW / 2)
-        horizon = HEIGHT / 2 + focal * math.tan(tilt)
-
+        horizon = self._horizon()
         shapes = []
+        place = self.person.place()
+        person = place and self._see(*place)
+        if person:
+            depth, across, scale = person
+            shapes.append((depth, self._draw_person(across, horizon, scale)))
         for post_x, post_y, colour in POSTS:
-            dx, dy = post_x - x, post_y - y
-            depth = dx * math.cos(facing) + dy * math.sin(facing)
-            left = -dx * math.sin(facing) + dy * math.cos(facing)
-            if depth > 0.15:
-                scale = focal / depth
+            post = self._see(post_x, post_y)
+            if post:
+                depth, across, scale = post
                 shapes.append((depth, '<rect x="{:.1f}" y="{:.1f}" width="{:.1f}" height="{:.1f}" rx="{:.1f}" fill="{}"/>'.format(
-                    WIDTH / 2 - (left + 0.09) * scale, horizon - 0.4 * scale,
+                    across - 0.09 * scale, horizon - 0.4 * scale,
                     0.18 * scale, 0.52 * scale, 0.03 * scale, colour)))
         shapes.sort(reverse=True)
         svg = (
@@ -129,19 +204,30 @@ def pretend_distance(rover):
 
 
 class PretendFaces:
-    """Finds a "face" in any photo. The camera then sees whoever was added last."""
+    """Finds a "face" in any photo. Whoever was added last then walks about in the room.
 
-    def __init__(self):
-        self._in_view = []
+    The camera's "picture" is a list of the boxes round the faces it can see.
+    """
+
+    def __init__(self, person):
+        self._person = person
+        self._print = None
 
     def learn(self, photo):
         numbers = [random.gauss(0, 1) for _ in range(128)]
         length = math.sqrt(sum(n * n for n in numbers))
-        self._in_view = [[n / length for n in numbers]]
-        return self._in_view[0], photo
+        self._print = [n / length for n in numbers]
+        self._person.since = time.monotonic()
+        return self._print, photo
 
     def look(self, picture):
-        return self._in_view
+        return [face for face, _ in self.look_where(picture)]
+
+    def look_where(self, picture):
+        return [(self._print, box) for box in picture]
+
+    def find(self, picture):
+        return picture
 
 
 def pretend_to_speak(text):
@@ -153,17 +239,16 @@ def connect():
     pan_tilt = PanTilt()
     camera = Camera(pan_tilt)
     folder = tempfile.TemporaryDirectory()  # Practice settings are forgotten.
-    focal = WIDTH / 2 / math.tan(FIELD_OF_VIEW / 2)
     guide_file = Path(folder.name) / "guide.json"
     guide_file.write_text('{"height": 0.12, "tilt": 0, "width": 0.2}')
     rover = Rover(drive=Drive(), pan_tilt=pan_tilt, camera=camera,
                   voice=Output("voice", pretend_to_speak),
                   battery=Gauge("battery", lambda: {"percent": 76, "charging": False}, 10),
-                  lens=[focal, focal, WIDTH / 2, HEIGHT / 2, 0, 0, 0, 0, 0],
+                  lens=[FOCAL, FOCAL, WIDTH / 2, HEIGHT / 2, 0, 0, 0, 0, 0],
                   guide_file=guide_file, simulated=True)
     camera.rover = rover
     rover.practice_folder = folder
     rover.power_off = lambda: print("A real robot would turn off now.", flush=True)
     rover.distance = Gauge("distance", lambda: pretend_distance(rover), 0.1)
-    rover.greeter = Greeter(lambda: "room", rover.greet, PretendFaces, folder.name)
+    rover.greeter = Greeter(camera.faces, rover.greet, lambda: PretendFaces(camera.person), folder.name, mount=rover)
     return rover

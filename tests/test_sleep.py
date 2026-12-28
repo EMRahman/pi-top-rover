@@ -3,6 +3,7 @@
 import http.client
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -16,7 +17,7 @@ from rover import robot, simulator
 from rover.face import AWAKE, OPENED, SNORES, Eyes, Face, draw
 from rover.faces import Greeter
 from rover.pin import Pin
-from rover.robot import STOPPED, AsleepError, BusyError, CameraFeed, DistanceSensor, Gauge, Output, Rover
+from rover.robot import AsleepError, CameraFeed, DistanceSensor, Gauge, Output, Rover, speak
 from rover.server import make_server
 from tests.test_rover import FakeImage, RecordingDrive
 
@@ -82,7 +83,7 @@ class SleepTest(unittest.TestCase):
         self.battery_reads = []
         self.rover = Rover(
             drive=self.motors, pan_tilt=self.mount, camera=CameraFeed(self.open_camera),
-            voice=Output("voice", self.said.append),
+            voice=Output("voice", lambda text, over: self.said.append(text)),
             battery=Gauge("battery", lambda: self.battery_reads.append(1) or {"percent": 50, "charging": False}, 0.05),
             distance=Gauge("distance", self.sensor.read, 0.02, self.sensor.start, self.sensor.stop),
             guide_file=Path(folder.name) / "guide.json")
@@ -267,20 +268,74 @@ class SleepTest(unittest.TestCase):
         time.sleep(0.2)
         self.assertEqual((self.servos(), self.rover.state()["look"]), (servos, look))
 
-    def test_words_still_waiting_are_dropped(self):
-        speaking, done = threading.Event(), threading.Event()
-        self.addCleanup(done.set)
-        self.rover.voice = Output("voice", lambda text: (self.said.append(text), speaking.set(), done.wait(2)))
+    def program(self, script):
+        """A stand-in for espeak-ng, which keeps what it is told to say in heard, one line each."""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        path, heard = Path(folder.name) / "espeak-ng", Path(folder.name) / "heard"
+        heard.write_text("")
+        path.write_text('#!/bin/sh\ncd "$(dirname "$0")"\n(cat; echo) >> heard\n' + script + "\n")
+        path.chmod(0o755)
+        patch = mock.patch("rover.robot.shutil.which", return_value=str(path))
+        patch.start()
+        self.addCleanup(patch.stop)
+        return heard
+
+    def test_words_are_cut_short_and_the_rest_are_dropped(self):
+        heard = self.program("echo $$ > pid; [ -e quick ] || exec sleep 30")
+        self.rover.voice = Output("voice", speak)
         for text in ("one", "two", "three"):
             self.rover.say(text)
-        self.assertTrue(speaking.wait(1))
-        self.rover.sleep()
-        done.set()
-        time.sleep(0.1)
-        self.assertEqual(self.said, ["one"])
-        self.rover.greet("Hi")  # Someone was recognised at that very moment.
-        time.sleep(0.05)
-        self.assertEqual(self.said, ["one"])
+        pid = heard.with_name("pid")
+        self.wait_for(lambda: pid.exists() and pid.read_text().strip())
+        self.assertEqual(self.state()["speaking"], "one")
+        started = time.monotonic()
+        with mock.patch.object(robot.log, "exception") as fault:
+            self.rover.sleep()
+            self.assertLess(time.monotonic() - started, 0.6)
+            with self.assertRaises(ProcessLookupError):  # It is quiet by the time that it is asleep.
+                os.kill(int(pid.read_text()), 0)
+            self.assertIsNone(self.state()["speaking"])
+            self.rover.greet("Hi")  # Someone was recognised at that very moment.
+            time.sleep(0.3)
+        self.assertEqual(heard.read_text(), "one\n")
+        fault.assert_not_called()  # Being cut short isn't a fault.
+        self.assertNotIn("voice", self.state()["problems"])
+
+        heard.with_name("quick").touch()
+        self.wake()
+        self.rover.say("four")  # It talks again once awake.
+        self.wait_for(lambda: heard.read_text() == "one\nfour\n")
+
+    def test_words_about_to_be_spoken_are_dropped_too(self):
+        heard = self.program("exec sleep 30")
+        over = threading.Event()
+        over.set()  # Put to sleep after the words were taken from the queue, before they began.
+        started = time.monotonic()
+        speak("one", over)
+        self.assertLess(time.monotonic() - started, 0.5)
+
+        begin = threading.Event()
+        self.addCleanup(begin.set)
+        voice = Output("voice", lambda text, over: (begin.wait(2), self.said.append((text, over.is_set()))))
+        voice.put("two")
+        self.wait_for(lambda: voice.current == "two")
+        with mock.patch.object(robot, "HUSH_TIMEOUT", 0.1):  # It never waits for ever.
+            voice.hush()
+        voice.put("three")
+        begin.set()
+        self.wait_for(lambda: self.said == [("two", True), ("three", False)])
+
+    def test_speaking_and_its_faults(self):
+        heard = self.program("[ -e broken ] && echo 'no sound card' >&2 && exit 1; exit 0")
+        speak("-v is not an option", threading.Event())
+        self.assertEqual(heard.read_text(), "-v is not an option\n")
+        heard.with_name("broken").touch()
+        with self.assertRaisesRegex(RuntimeError, "Speech failed: no sound card"):
+            speak("Hi", threading.Event())
+        self.program("exec sleep 30")
+        with mock.patch.object(robot, "SPEAK_TIMEOUT", 0.2), self.assertRaisesRegex(RuntimeError, "Speech failed"):
+            speak("Hi", threading.Event())
 
     def test_map_settings_and_switches_are_kept(self):
         self.rover.auto_stop = False

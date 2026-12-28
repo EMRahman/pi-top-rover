@@ -71,6 +71,8 @@ STOP_TIMEOUT = 1.0  # How long to wait for the motors before refusing to turn of
 # page, greeting or following has used them for this many seconds.
 CAMERA_IDLE = 30.0
 READ_TIME = 4.0  # Seconds to show typed words on the little screen, at least.
+SPEAK_TIMEOUT = 60.0  # The longest that saying something may take.
+HUSH_TIMEOUT = 1.0  # How long to wait, when going to sleep, for the voice to go quiet.
 
 # The robot goes to sleep by itself when nobody has used it for this many seconds, even
 # if a page is open. Auto greet and Follow face keep it awake.
@@ -397,7 +399,7 @@ class Rover:
             if self.battery:
                 self.battery.rest(BATTERY_CHECK_ASLEEP)
             if self.voice:
-                self.voice.forget()
+                self.voice.hush()
         log.info("Asleep")
 
     def wake(self, which):
@@ -897,40 +899,50 @@ class CameraFeed:
 
 
 class Output:
-    """Does slow jobs, such as speaking, one at a time in the background."""
+    """Does slow jobs, such as speaking, one at a time in the background.
+
+    action is given the text, and an Event that is set if it should stop at once.
+    """
 
     def __init__(self, name, action):
         self._action = action
         self._jobs = queue.Queue(maxsize=5)
+        self._changed = threading.Condition()
+        self._over = threading.Event()  # Set to end every job asked for so far.
         self.current = None
         self.problem = None
         threading.Thread(target=self._run, name=name, daemon=True).start()
 
     def put(self, text):
         try:
-            self._jobs.put_nowait(text)
+            self._jobs.put_nowait((text, self._over))
         except queue.Full:
             raise BusyError("The robot still has a few things to say. Try again in a moment.")
 
-    def forget(self):
-        """Drop whatever is still waiting its turn."""
-        try:
-            while True:
-                self._jobs.get_nowait()
-        except queue.Empty:
-            pass
+    def hush(self):
+        """Cut short what is going on, drop what is waiting its turn, and wait until it is quiet."""
+        with self._changed:
+            self._over.set()
+            self._over = threading.Event()
+            self._changed.wait_for(lambda: self.current is None, HUSH_TIMEOUT)
 
     def _run(self):
         while True:
-            self.current = self._jobs.get()
+            text, over = self._jobs.get()
+            with self._changed:
+                if over.is_set():
+                    continue
+                self.current = text
             try:
-                self._action(self.current)
+                self._action(text, over)
                 self.problem = None
             except Exception as error:
                 log.exception("Output failed")
                 self.problem = str(error) or type(error).__name__
             finally:
-                self.current = None
+                with self._changed:
+                    self.current = None
+                    self._changed.notify_all()
 
 
 class Gauge:
@@ -1074,15 +1086,24 @@ class AsleepError(BusyError):
     pass
 
 
-def speak(text):
+def speak(text, over):
+    """Say it aloud. Stops at once if over, an Event, is set."""
     program = shutil.which("espeak-ng") or shutil.which("espeak")
     if program is None:
         raise RuntimeError("To give the robot a voice, run on the Pi: sudo apt install espeak-ng")
     # The text goes in through stdin, so it can never be read as an option.
-    result = subprocess.run([program, "--stdin", "-s", "150"], input=text.encode(),
-                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=60)
-    if result.returncode:
-        detail = result.stderr.decode(errors="replace").strip().splitlines()
+    with subprocess.Popen([program, "--stdin", "-s", "150"], stdin=subprocess.PIPE,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as child:
+        words, end, complaints = text.encode(), time.monotonic() + SPEAK_TIMEOUT, None
+        while complaints is None:
+            try:
+                complaints = child.communicate(words, timeout=0.05)[1]
+            except subprocess.TimeoutExpired:
+                words = None  # It has them already.
+                if over.is_set() or time.monotonic() > end:
+                    child.kill()
+    if child.returncode and not over.is_set():
+        detail = complaints.decode(errors="replace").strip().splitlines()
         raise RuntimeError("Speech failed: " + (detail[-1] if detail else "no details"))
 
 

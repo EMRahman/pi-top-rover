@@ -66,8 +66,8 @@ sensor can't tell how wide something is, and they drift with the map.
 ### Sleep
 
 Press **Sleep** when you stop playing for a while. The wheels stop, then the camera and the
-eyes go off, and the robot stops listening to its distance sensor. The page goes dark and
-shows a big **Wake up** button.
+eyes go off, and the robot stops listening to its distance sensor. If it is talking, it goes
+quiet. The page goes dark and shows a big **Wake up** button.
 
 - **It also falls asleep by itself** when nobody has used it for 2 minutes, whether or not
   a page is open. The page warns you 10 seconds before: touch it to stay awake. Driving,

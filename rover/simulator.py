@@ -241,9 +241,9 @@ class PretendFaces:
         return picture
 
 
-def pretend_to_speak(text):
+def pretend_to_speak(text, over):
     print('Robot says: "{}"'.format(text), flush=True)
-    time.sleep(min(4, 0.5 + len(text) * 0.06))
+    over.wait(min(4, 0.5 + len(text) * 0.06))
 
 
 def connect():

@@ -250,12 +250,21 @@ kbd { display: grid; place-items: center; min-width: 32px; height: 32px; padding
 #autoStop.blind { background: #ffc62e; }
 #autoStop.blind span::before { background: #92400e; border-color: #92400e; opacity: 1; }
 #autoStop small { font-size: 11px; opacity: .8; }
-.speed { display: flex; width: var(--pad); padding: 0; border: 0; }
-.speed label { flex: 1; position: relative; }
-.speed input { position: absolute; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
-.speed span { display: grid; place-items: center; height: 44px; border-radius: 22px; }
+/* One box, with its name and a wedge from slow to fast along the top. The name is inside because
+   the shortest screens have no room for another line. Each choice can be pressed over the box's full height. */
+.speed { position: relative; display: flex; width: var(--pad); padding: 0; border: 0; border-radius: 14px; box-shadow: inset 0 0 0 2px var(--ink); }
+.speed legend { position: absolute; z-index: 1; top: 4px; left: 9px; right: 11px; display: flex; align-items: center; gap: 7px; padding: 0; font-size: 12px; line-height: 1; pointer-events: none; }
+.speed legend::after { content: ""; flex: 1; height: 8px; background: var(--ink); clip-path: polygon(0 100%, 100% 0, 100% 100%); }
+.speed label { flex: 1; display: grid; height: 44px; }
+.speed input { grid-area: 1 / 1; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+.speed span { grid-area: 1 / 1; display: grid; place-items: center; margin: 17px 0 4px; border-radius: 10px; font-size: 15px; line-height: 1; }
+.speed label:first-of-type span { margin-left: 4px; } /* Inside the outline. */
+.speed label:last-of-type span { margin-right: 4px; }
 .speed input:checked + span { background: var(--ink); color: var(--paper); }
-.speed input:focus-visible + span { outline: 3px solid var(--ink); outline-offset: 2px; }
+.speed input:focus-visible + span::before { /* Round the whole box, so that it doesn't cover the name. */
+  content: ""; position: absolute; top: 0; right: 0; bottom: 0; left: 0; border-radius: 14px;
+  outline: 3px solid var(--ink); outline-offset: 2px; pointer-events: none;
+}
 .hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 .map { position: relative; width: var(--pad); height: 118px; border-radius: 16px; background: var(--shell); overflow: hidden; }
@@ -279,7 +288,9 @@ kbd { display: grid; place-items: center; min-width: 32px; height: 32px; padding
 @media (orientation: portrait) and (max-height: 725px) {
   .drive { --gap: 4px; }
   .aids { gap: 3px; }
-  .aids .pill, .speed span { height: 40px; }
+  .aids .pill, .speed label { height: 40px; }
+  .speed legend { top: 3px; }
+  .speed span { margin-top: 16px; }
 }
 @media (max-aspect-ratio: 1/2) and (min-height: 800px) {
   :root { --gap: 14px; --title: 17px; }
@@ -300,6 +311,10 @@ kbd { display: grid; place-items: center; min-width: 32px; height: 32px; padding
   #speedometer { width: 100px; }
   #reading { font-size: 32px; }
   #speedometer small { font-size: 15px; }
+  .speed legend { top: 7px; left: 12px; right: 14px; font-size: 15px; }
+  .speed legend::after { height: 11px; }
+  .speed label { height: 58px; }
+  .speed span { margin: 25px 0 5px; font-size: 16px; }
 }
 @media (min-width: 700px) and (min-height: 600px) and (orientation: landscape) {
   :root { --gap: 28px; }
@@ -315,7 +330,9 @@ kbd { display: grid; place-items: center; min-width: 32px; height: 32px; padding
 }
 @media (orientation: landscape) and (max-height: 345px) {
   :root { --gap: 3px; }
-  .aids .pill, .speed span { height: 36px; }
+  .aids .pill, .speed label { height: 36px; }
+  .speed legend { top: 3px; font-size: 11px; }
+  .speed span { margin: 15px 0 3px; }
 }
 </style>
 <script>
@@ -392,7 +409,7 @@ try { if (localStorage.getItem("driving") === "left") document.documentElement.c
   </div>
   <div class="aids">
   <fieldset class="speed">
-    <legend class="hidden">Speed</legend>
+    <legend>Speed</legend>
     <label><input type="radio" name="speed" value="0.2" checked><span>Slow</span></label>
     <label><input type="radio" name="speed" value="0.35"><span>Mid</span></label>
     <label><input type="radio" name="speed" value="0.6"><span>Fast</span></label>

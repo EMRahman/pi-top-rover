@@ -19,18 +19,24 @@ Agents: ask before pushing, and before starting or stopping anything on the rove
 
 ## Copying to the rover
 
-The rover is `pi@pi-top.local`, and the program lives in `~/pi-top-rover`. Stop the
-program there with Ctrl+C, then from this folder run:
+The rover is `pi@pi-top.local`, and the program lives in `~/pi-top-rover`. It normally
+runs as a service that starts with the Pi (see README.md). From this folder run:
 
 ```
 rsync -av --delete --exclude /data --exclude .git --exclude __pycache__ --exclude '.lgd-nfy*' ./ pi@pi-top.local:pi-top-rover/
-ssh -t pi@pi-top.local 'cd pi-top-rover && python3 -m rover'
+ssh pi@pi-top.local 'systemctl --user daemon-reload && systemctl --user restart rover'
+ssh pi@pi-top.local 'journalctl _SYSTEMD_USER_UNIT=rover.service -n 30'
 ```
+
+To run it by hand instead, `systemctl --user stop rover` first, then
+`cd pi-top-rover && python3 -m rover`. Start the service again afterwards.
+
 
 - `--delete` removes anything on the rover that isn't here, so old files don't linger.
   Keep `--exclude /data`: that folder exists only on the rover and has no other copy.
 - Check the folder name before running it. Pointed at another folder, it empties it.
-- Two copies can't run at once: they would fight over the motors, camera and port 8080.
+- Two copies can't run at once. The second one stops before it touches the motors,
+  because it can't have port 8080. Keep it that way.
 
 Before testing on the rover, lift the wheels off the floor. Check the PIN, video,
 driving, that it stops when you let go, the camera mount and the faces. Test
@@ -46,6 +52,8 @@ auto-stop on the floor, away from stairs.
   must pass the address check in `server.py`. New ones get both from `refused()`.
 - Only `robot.py` touches hardware, and it imports `pitop` inside functions, so that
   everything else runs on any computer.
+- The camera is the only part whose power use shows (about 1.6 W on top of the Pi's 4.1 W),
+  so it is off unless something asks `CameraFeed` for a picture. Don't poll it needlessly.
 - Use only what the pi-top already has: the Python 3.11 standard library, `pitop`,
   Pillow, NumPy and OpenCV 4.6. The page is one file with no build step.
 - Write messages and docs in plain words. Children use this.

@@ -82,6 +82,7 @@ class Camera:
 
     content_type = "image/svg+xml"
     problem = None
+    waking = False
 
     def __init__(self, pan_tilt):
         self._pan_tilt = pan_tilt

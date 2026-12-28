@@ -9,12 +9,13 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from rover import simulator
 from rover.faces import FaceError, Greeter
 from rover.pin import WRONG_TRIES, Pin
 from rover.robot import DRIVE_TIMEOUT, GUIDE, PAN_LIMIT, SERVO_SCALE, STOPPED, CameraFeed, Gauge, Rover
-from rover.server import is_home_address, make_server
+from rover.server import is_home_address, main, make_server
 
 
 class RoverTest(unittest.TestCase):
@@ -204,24 +205,72 @@ class MissingPartsTest(unittest.TestCase):
             with self.assertLogs("rover", "WARNING"):
                 self.assertEqual(Rover(guide_file=file)._guide, GUIDE)
 
-    def test_camera_feed(self):
-        class Image:
-            def convert(self, mode):
-                return self
 
-            def save(self, buffer, format, quality):
-                buffer.write(b"picture")
+class FakeImage:
+    def convert(self, mode):
+        return self
 
-        class Camera:
-            on_frame = None
+    def save(self, buffer, format, quality):
+        buffer.write(b"picture")
 
-        camera = Camera()
-        feed = CameraFeed(camera)
-        self.assertIsNone(feed.frame(0, timeout=0.01))
-        camera.on_frame(Image())
+
+class CameraFeedTest(unittest.TestCase):
+    def setUp(self):
+        self.log = []
+        self.store = None
+
+    def open(self, store):
+        self.log.append("on")
+        self.store = store
+        store(FakeImage())
+        return lambda: self.log.append("off")
+
+    def test_only_on_while_wanted(self):
+        feed = CameraFeed(self.open, idle=0.4)
+        time.sleep(0.2)
+        self.assertEqual(self.log, [])  # Off until someone looks.
+        self.assertFalse(feed.waking)
+        for _ in range(6):  # Looking keeps it on for longer than idle.
+            self.assertEqual(feed.frame(0), (1, b"picture"))
+            time.sleep(0.1)
+        self.assertEqual(self.log, ["on"])
+        time.sleep(0.7)
+        self.assertEqual(self.log, ["on", "off"])
+        self.assertIsNone(feed.problem)
+        self.assertIsNone(feed._image)  # The old picture is not shown as live.
+        self.assertEqual(feed.frame(1), (2, b"picture"))
+        self.assertEqual(self.log, ["on", "off", "on"])
+
+    def test_numbers(self):
+        feed = CameraFeed(self.open)
         self.assertEqual(feed.frame(0), (1, b"picture"))
         self.assertIsNone(feed.frame(1, timeout=0.01))
         self.assertEqual(feed.frame(900), (1, b"picture"))  # Server restarted.
+
+    def test_faces_can_wake_it(self):
+        self.assertIsInstance(CameraFeed(self.open).latest(), FakeImage)
+
+    def test_missing_camera_is_tried_again(self):
+        def broken(store):
+            if not self.log:
+                self.log.append("failed")
+                raise OSError("no camera")
+            return self.open(store)
+
+        with mock.patch("rover.robot.CAMERA_RETRY", 0.2), self.assertLogs("rover", "ERROR"):
+            feed = CameraFeed(broken)
+            self.assertIsNone(feed.latest())
+            self.assertEqual(feed.problem, "no camera")
+            self.assertFalse(feed.waking)
+            self.assertEqual(feed.frame(0), (1, b"picture"))
+        self.assertIsNone(feed.problem)
+
+    def test_stuck_camera_is_opened_again(self):
+        with mock.patch("rover.robot.CAMERA_STALE_AFTER", 0.2), self.assertLogs("rover", "ERROR"):
+            feed = CameraFeed(self.open)
+            self.assertEqual(feed.frame(0), (1, b"picture"))
+            self.assertEqual(feed.frame(1), (2, b"picture"))
+        self.assertEqual(self.log[:3], ["on", "off", "on"])
 
 
 class WebTest(unittest.TestCase):
@@ -300,6 +349,15 @@ class WebTest(unittest.TestCase):
             self.assertTrue(is_home_address(host), host)
         for host in ("", ":8080", "evil.example", "pi-top.local.evil.example", "192.168.1.20.evil.example", "[", "evillocal.com"):
             self.assertFalse(is_home_address(host), host)
+
+    def test_second_copy_never_touches_the_robot(self):
+        port = str(self.server.server_address[1])
+        with mock.patch("sys.argv", ["rover", "--dry-run", "--host", "127.0.0.1", "--port", port]), \
+                mock.patch("rover.server.Pin", return_value=self.pin), \
+                mock.patch("rover.server.signal.signal"), \
+                mock.patch("rover.simulator.connect") as connect, self.assertRaises(SystemExit):
+            main()
+        connect.assert_not_called()
 
     def test_drive(self):
         self.assertEqual(self.drive(), 200)

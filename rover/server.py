@@ -17,6 +17,7 @@ import logging
 import math
 import signal
 import socket
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -277,9 +278,16 @@ def main():
         signal.signal(signal.SIGHUP, interrupted)
 
     pin = Pin(DATA / "pin.json")
+    # Take the port before touching the hardware: a second copy must stop here,
+    # not interfere with the motors of the one that is running.
+    try:
+        server = make_server(None, pin, args.host, args.port)
+    except OSError as error:
+        sys.exit("Can't use port {} ({}). Is the robot's program already running?".format(
+            args.port, error.strerror))
     rover = connect()
     try:
-        server = make_server(rover, pin, args.host, args.port)
+        server.RequestHandlerClass.rover = rover
         rover.start()
         shown = wifi_address() if args.host == "0.0.0.0" else args.host
         print("\nOn your phone or tablet, open:  http://{}:{}\nThe PIN is:  {}\nCtrl+C to finish.\n".format(

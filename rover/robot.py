@@ -57,10 +57,15 @@ TURN_SCALE = 0.7  # Below 1 makes turning gentler than driving.
 # arrives for this long (Wi-Fi dropped, browser closed), the motors stop.
 DRIVE_TIMEOUT = 0.6
 
+# To save the battery, the camera goes off when no page or greeting has used it
+# for this many seconds.
+CAMERA_IDLE = 30.0
+
 TICK = 0.05
 STOPPED = (0.0, 0.0)
 MAX_TRAIL = 4000
 CAMERA_STALE_AFTER = 3.0
+CAMERA_RETRY = 5.0
 BATTERY_CHECK_EVERY = 10.0
 DISTANCE_CHECK_EVERY = 0.1
 
@@ -224,6 +229,7 @@ class Rover:
                 "blocked": self._blocked,
                 "guide": dict(self._guide, lens=self._lens, turn=self._turn_radius()),
                 "greeting": bool(self.greeter and self.greeter.watching),
+                "waking": bool(self.camera and self.camera.waking),
                 "problems": problems,
                 "simulated": self.simulated,
             }
@@ -355,41 +361,93 @@ class Rover:
 
 
 class CameraFeed:
-    """Keeps the newest camera picture, turned into a JPEG only when asked for."""
+    """Keeps the newest camera picture, turned into a JPEG only when asked for.
+
+    The camera uses more power than all the other parts, so it is only on while
+    someone is asking for pictures. One thread opens and closes it.
+    """
 
     content_type = "image/jpeg"
 
-    def __init__(self, camera):
+    def __init__(self, open_camera, idle=CAMERA_IDLE):
+        self._open = open_camera  # Given where to put pictures; returns how to close it.
+        self._idle = idle
         self._ready = threading.Condition()
+        self._wanted_until = 0.0
         self._image = None
         self._number = 0
         self._jpeg = (0, b"")
-        self._time = time.monotonic()
-        self._camera = camera
-        camera.on_frame = self._store
+        self._time = 0.0
+        self.problem = None
+        threading.Thread(target=self._run, name="camera", daemon=True).start()
+
+    def _wanted(self):
+        return time.monotonic() < self._wanted_until
+
+    def _want(self):
+        self._wanted_until = time.monotonic() + self._idle
+        self._ready.notify_all()
+
+    def _run(self):
+        while True:
+            with self._ready:
+                self._ready.wait_for(self._wanted)
+            try:
+                close = self._open(self._store)
+            except Exception as error:
+                if self.problem is None:
+                    log.exception("Could not start the camera; retrying")
+                self._forget(str(error) or type(error).__name__)
+                time.sleep(CAMERA_RETRY)
+                continue
+            log.info("Camera on")
+            self._time = time.monotonic()
+            stuck = False
+            while self._wanted() and not stuck:
+                time.sleep(0.1)
+                stuck = time.monotonic() - self._time > CAMERA_STALE_AFTER
+            if stuck:
+                self._forget("The camera stopped sending pictures. Check its USB cable.")
+                log.error(self.problem)
+            try:
+                close()
+            except Exception:
+                log.exception("Could not close the camera")
+            self._forget()  # An old picture must never look like a live one.
+            log.info("Camera off")
+
+    def _forget(self, problem=None):
+        with self._ready:
+            self._image = None
+            self.problem = problem or self.problem
+            self._ready.notify_all()
 
     def _store(self, image):
         with self._ready:
             self._image = image
             self._number += 1
             self._time = time.monotonic()
+            self.problem = None
             self._ready.notify_all()
 
     @property
-    def problem(self):
-        if time.monotonic() - self._time > CAMERA_STALE_AFTER:
-            return "The camera stopped sending pictures. Check its USB cable, then restart the program."
-        return None
+    def waking(self):
+        """Has someone asked for a picture that the camera isn't ready to give?"""
+        return self._wanted() and self._image is None and self.problem is None
 
-    def latest(self):
-        """The newest picture, or None if the camera has stopped."""
+    def latest(self, timeout=5.0):
+        """The newest picture, waking the camera if need be. None if it fails."""
         with self._ready:
-            return None if self.problem else self._image
+            self._want()
+            self._ready.wait_for(lambda: self._image is not None or self.problem, timeout)
+            return self._image
 
     def frame(self, after, timeout=1.0):
         """Wait for a picture other than number `after`; None if none comes."""
         with self._ready:
-            if not self._ready.wait_for(lambda: self._number not in (0, after), timeout):
+            self._want()
+            if not self._ready.wait_for(
+                    lambda: self._image is not None and self._number != after, timeout):
                 return None
             number, image = self._number, self._image
             if self._jpeg[0] == number:
@@ -534,14 +592,16 @@ def connect():
             pan_tilt.calibrate()
         return pan_tilt
 
-    def build_camera():
+    def open_camera(store):
         from pitop import Camera
-        return CameraFeed(Camera(resolution=(640, 480)))
+        camera = Camera(resolution=(640, 480))
+        camera.on_frame = store
+        return lambda: camera.__exit__(None, None, None)  # It has no close().
 
     rover = Rover(
         drive=attempt("drive", build_drive),
         pan_tilt=attempt("pan_tilt", build_pan_tilt),
-        camera=attempt("camera", build_camera),
+        camera=CameraFeed(open_camera),
         voice=Output("voice", speak),
         screen=Output("screen", make_screen_writer()),
         battery=Gauge("battery", read_battery, BATTERY_CHECK_EVERY),
@@ -549,7 +609,6 @@ def connect():
             "distance", make_distance_reader(), DISTANCE_CHECK_EVERY)),
         problems=problems,
     )
-    if rover.camera:
-        rover.greeter = attempt("faces", lambda: Greeter(rover.camera.latest, rover.say))
-        rover._problems.update(problems)
+    rover.greeter = attempt("faces", lambda: Greeter(rover.camera.latest, rover.say))
+    rover._problems.update(problems)
     return rover

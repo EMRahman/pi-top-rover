@@ -1,0 +1,19 @@
+# Starts the rover when the Pi starts, and again if it crashes. It runs as the
+# normal user, not root, so that the robot's voice can use that user's sound.
+# To install it, see "Start when the Pi starts" in README.md.
+
+[Unit]
+Description=pi-top rover
+
+[Service]
+WorkingDirectory=%h/pi-top-rover
+# The motors, servos and battery are found once, at the start, so wait for
+# pi-top's own hardware program first.
+ExecStartPre=/bin/sh -c 'until systemctl is-active --quiet pi-topd; do sleep 1; done'
+ExecStart=/usr/bin/python3 -u -m rover
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=default.target

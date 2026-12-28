@@ -913,7 +913,7 @@ async function follow() {
       $("sensor").textContent = `Distance sensor (${state.distance_port}): ` + (state.distance === null ? "nothing seen" : spell(state.distance));
       notice("distance", problems.distance && "The distance sensor isn't working: " + problems.distance);
       notice("drive", problems.drive && "The wheels aren't working: " + problems.drive);
-      notice("camera", problems.camera ? "No picture: " + problems.camera : frozen ? "The picture has frozen. Drive carefully!" : "");
+      notice("camera", problems.camera ? "No picture: " + problems.camera : state.waking ? "Waking up the camera…" : frozen ? "The picture has frozen. Drive carefully!" : "");
       notice("pan_tilt", problems.pan_tilt && "The camera can't turn: " + problems.pan_tilt);
       if (problems.voice) notice("say", problems.voice);
       else if (state.speaking) flash(`Saying “${state.speaking}”`);

@@ -8,6 +8,7 @@ you can try it without a robot.
 | --- | --- |
 | `rover/` | The program: `server.py` (web server), `robot.py` (motors, camera, sensors), `faces.py`, `pin.py`, `simulator.py` and the page in `web/` |
 | `examples/` | `robot_moves.py`, a small first program: type a command, the robot makes one short move |
+| `systemd/` | Starts the program when the Pi starts, if you want that |
 | `tests/` | Tests, which need no robot |
 | `data/` | Made on the robot: saved faces, face models, settings and the PIN. Git ignores it |
 
@@ -39,13 +40,39 @@ Share > Add to Home Screen makes it full screen. Ctrl+C on the Pi stops it.
 | Add or remove people | **Faces** | |
 | Talk | Type at the top. It is spoken and shown on the robot's screen | |
 
-The robot's battery level is at the top left, and turns red at 15%.
+The robot's battery level is at the top left, and turns red at 15%. To save it, the
+camera is only on while a page is open and showing, or while **Auto greet** is on. It
+goes off after 30 seconds without either, and takes a moment to wake up again.
 
 The motors stop when you let go. They also stop within about a second if the
 tablet loses its connection.
 
 The map is worked out from how far the wheels have turned, so it drifts when
 they slip. Put the robot back where it began and press Restart to start again.
+
+## Start when the Pi starts
+
+This is optional. It expects the project in `~/pi-top-rover`. On the Pi, stop the
+program if it is running, then:
+
+```
+sudo loginctl enable-linger $USER
+systemctl --user enable --now ~/pi-top-rover/systemd/rover.service
+```
+
+Then open `http://pi-top.local:8080` (or the Pi's own name or address). The program
+also starts again by itself if it crashes. To look after it:
+
+| To do this | On the Pi |
+| --- | --- |
+| See if it is running | `systemctl --user status rover` |
+| See the PIN | `cat ~/pi-top-rover/data/pin.json` |
+| See its messages | `journalctl _SYSTEMD_USER_UNIT=rover.service` |
+| Stop it until the next start | `systemctl --user stop rover` |
+| Start it again | `systemctl --user start rover` |
+| No longer start with the Pi | `systemctl --user disable --now rover` |
+
+The Pi itself uses most of the power, so shut it down when you have finished.
 
 ## Path lines and distance
 

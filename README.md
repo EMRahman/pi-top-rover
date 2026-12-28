@@ -153,3 +153,8 @@ on the same Wi-Fi could still listen in. So:
 - Do not use it on public, school or shared Wi-Fi.
 - Stop the program when you are not using it.
 - Never commit the `data/` folder. It holds people's faces and the PIN.
+
+## Licence
+
+[MIT](LICENSE): use it, change it and share it, as long as you keep the copyright
+notice. The face models are downloaded separately and have their own licences.

@@ -884,7 +884,7 @@ class Rover:
         if fault and fault != before:
             log.warning("The %s wheel isn't keeping up. Check it for a loose bolt or something stuck", fault)
         elif before and not fault:
-            log.info("Both wheels are keeping up again")
+            log.info("No longer warning about the %s wheel", before)
         up = self._wheel_check.up
         if up and (self._saved_up is None or alike(up, self._saved_up) < GYRO_MOVED):
             self._saved_up = up

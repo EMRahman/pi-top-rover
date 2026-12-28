@@ -195,9 +195,9 @@ class WheelCheck:
             # another way round. Blame no wheel until another turn says which.
             if self._other_up is None or alike(pointing(up), self._other_up) < AGREE:
                 self._other_up = pointing(up)
+                self._slipping = Strikes()  # Those went by the old direction.
                 return
             self._ups = self._other_up
-            self._slipping = Strikes()  # Those went by the old direction.
         self._other_up = None
         self._ups = [total * 0.8 + part for total, part in zip(self._ups, up)]
         self.up = pointing(self._ups)

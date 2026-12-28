@@ -192,6 +192,29 @@ class WheelTest(unittest.TestCase):
         self.go(0, 0, 1)
         self.assert_names_the_loose_wheel()
 
+    def test_unsure_drops_only_the_slipping_warning(self):
+        self.go(1, 0, 1.6, 0.2)
+        self.go(0, 0, 1)
+        self.assert_names_the_loose_wheel()
+        self.rover._gyro = self.turned_round
+        self.go(0, 0, 4)
+        self.assertEqual(self.fault(), "right")
+        self.go(1, 0, 1.6, 0.2)
+        self.assertEqual((self.check(), self.fault()), ("turn", None))
+
+        self.motors = simulator.Drive()
+        self.make(self.gyroscope)
+        self.go(1, 0, 1.6, 0.2)
+        self.go(0, 0, 1)
+        self.weaken(self.motors.right_motor, 0.6)
+        with self.assertLogs("rover", "WARNING"):
+            self.go(0, 1, 6)
+        self.rover._gyro = self.turned_round
+        self.go(0, 0, 4)
+        self.go(1, 0, 1.6, 0.2)
+        # The counters found this one, and they need no gyroscope.
+        self.assertEqual((self.check(), self.fault()), ("turn", "right"))
+
     def test_ignores_a_damaged_file(self):
         for contents in (b"", b"oops", b"\xff", b"[]", b"{}", b'{"up": 1}', b'{"up": [0, 1]}', b'{"up": [0, 0, 0]}',
                          b'{"up": [NaN, 0, 1]}', b'{"up": [0, 0, 1' + b"0" * 400 + b"]}", b'{"up": [0, 0, "up"]}'):

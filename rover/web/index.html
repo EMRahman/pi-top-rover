@@ -489,7 +489,7 @@ $("lock").addEventListener("submit", async event => {
 /* ---- Notices: the most important one wins ---- */
 const notices = {};
 const NOTICE_ORDER = [
-  "offline", "power", "drive", "press", "blocked", "distance", "battery",
+  "offline", "power", "drive", "press", "blocked", "wheel", "distance", "battery",
   "camera", "face", "follow", "say", "waking", "pan_tilt", "voice", "faces", "simulated",
 ];
 function notice(name, text) {
@@ -1353,6 +1353,7 @@ async function follow() {
       );
       notice("distance", problems.distance && "The distance sensor isn't working: " + problems.distance);
       notice("drive", problems.drive && "The wheels aren't working. Let go, then press again.");
+      notice("wheel", state.bad_wheel && `The ${state.bad_wheel} wheel isn't keeping up. Stop and check it for a loose bolt or something stuck.`);
       notice("camera", problems.camera ? "No picture: " + problems.camera : !state.waking && frozen ? "The picture has frozen. Drive carefully!" : "");
       notice("waking", !problems.camera && state.waking ? "Waking up the camera…" : "");
       notice("pan_tilt", problems.pan_tilt && "The camera can't turn: " + problems.pan_tilt);

@@ -25,6 +25,8 @@ FOCAL = WIDTH / 2 / math.tan(FIELD_OF_VIEW / 2)
 
 
 class Motor:
+    grip = 1.0  # Below 1, the wheel slips on the motor, which the counter can't see.
+
     def __init__(self):
         self._speed = 0.0
         self._travelled = 0.0
@@ -64,6 +66,11 @@ class Drive:
 
     def stop(self):
         self.robot_move(0, 0)
+
+    def gyroscope(self):
+        """How fast the robot really turns, in degrees per second."""
+        left, right = (motor._speed * motor.grip for motor in (self.left_motor, self.right_motor))
+        return 0.0, 0.0, math.degrees((right - left) / self.wheel_separation)
 
 
 class Servo:
@@ -252,7 +259,8 @@ def connect():
     folder = tempfile.TemporaryDirectory()  # Practice settings are forgotten.
     guide_file = Path(folder.name) / "guide.json"
     guide_file.write_text('{"height": 0.12, "tilt": 0, "width": 0.2}')
-    rover = Rover(drive=Drive(), pan_tilt=pan_tilt, camera=camera,
+    drive = Drive()
+    rover = Rover(drive=drive, pan_tilt=pan_tilt, camera=camera, gyro=drive.gyroscope,
                   voice=Output("voice", pretend_to_speak),
                   battery=Gauge("battery", lambda: {"percent": 76, "charging": False}, 10),
                   lens=[FOCAL, FOCAL, WIDTH / 2, HEIGHT / 2, 0, 0, 0, 0, 0],

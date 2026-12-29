@@ -117,6 +117,11 @@ const actions = {
     : ask("Emulation.clearDeviceMetricsOverride"),
   // Whether it has a touchscreen, and so no mouse, as in most tests. Without one it is like a laptop.
   touchscreen: on => ask("Emulation.setTouchEmulationEnabled", { enabled: on, ...(on ? { maxTouchPoints: 5 } : {}) }),
+  // Whether the device asks for less motion.
+  lessMotion: on => ask("Emulation.setEmulatedMedia", { features: on ? [{ name: "prefers-reduced-motion", value: "reduce" }] : [] }),
+  // Part of the screen as a PNG, in base64, with this many dots for each of the page's own.
+  photograph: async (x, y, width, height, scale) =>
+    (await ask("Page.captureScreenshot", { clip: { x, y, width, height, scale } })).data,
   async runFirst(source) { // Before the page's own scripts, whenever it loads. Nothing: stop doing that.
     await ask("Page.enable");
     if (source) return scripts.push((await ask("Page.addScriptToEvaluateOnNewDocument", { source })).identifier);

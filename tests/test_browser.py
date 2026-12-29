@@ -600,7 +600,7 @@ class BrowserTest(unittest.TestCase):
 
         notice = "document.getElementById('notice').textContent"
 
-        # Practice robot sees a post at start, so the button turns green ("on").
+        # Practice robot sees a cupboard at start, so the button turns green ("on").
         self.wait_for(lambda: button()["pressed"] == "true" and not button()["blind"]
                       and "on" in button()["text"].lower())
         on = button()

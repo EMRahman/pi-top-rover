@@ -368,11 +368,16 @@ python3 -m rover --dry-run
 python3 -m unittest
 ```
 
-Add someone in **Faces**, with any photo, and they walk about in the practice room. Now
-and then they leave for a while and come back, so you can try **Follow face**.
+The practice robot is in a room, with a television, a bookcase, a sofa, a table and a plant. Its
+distance sensor sees the walls and the furniture, so you can try **Auto-stop**. With that off, the robot
+bumps into them and gets no further. It fits under the table, and through the door on
+its left into the hall. **Restart** beside the map starts a new map, but leaves the robot where it is in the room.
 
-There are also three balls on the floor of the practice room, for **Self-driving**. The pink one rolls
-away now and then, so you can watch the robot go after it.
+Add someone in **Faces**, with any photo, and a small child walks about in the room. Now
+and then they go out of the door for a while and come back, so you can try **Follow face**.
+
+There are also three balls on the floor, for **Self-driving**. The pink one rolls
+away now and then, so you can watch the robot go after it. It can't see a ball that is behind something.
 
 The practice robot is told where the balls are, so it doesn't try out the part that finds them in
 real pictures. To test that part on made-up pictures, with balls, walls, skin and wood in bright and
@@ -422,7 +427,7 @@ on the same Wi-Fi could still listen in. So:
 
 | Folder | What's in it |
 | --- | --- |
-| `rover/` | The program: `server.py` (web server), `robot.py` (motors, camera, sensors), `faces.py` (recognising people), `face.py` (the robot's own eyes), `wheels.py` (noticing a bad wheel), `selfdrive.py` (driving with nobody steering, safely), `balls.py` (finding and chasing a ball), `pin.py`, `simulator.py` and the page in `web/` |
+| `rover/` | The program: `server.py` (web server), `robot.py` (motors, camera, sensors), `faces.py` (recognising people), `face.py` (the robot's own eyes), `wheels.py` (noticing a bad wheel), `selfdrive.py` (driving with nobody steering, safely), `balls.py` (finding and chasing a ball), `pin.py`, `simulator.py` (the practice robot), `room.py` (the room it is in) and the page in `web/` |
 | `examples/` | `robot_moves.py`, a small first program: type a command, the robot makes one short move |
 | `systemd/` | Starts the program when the Pi starts, if you want that |
 | `tests/` | Tests, which need no robot |

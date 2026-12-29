@@ -418,7 +418,7 @@ class RoverTest(unittest.TestCase):
 
     def test_auto_stop_leaves_a_gap_at_every_speed(self):
         for speed in (0.2, 0.6):
-            self.rover._pose = (1.55 if speed == 0.2 else 1.2, 0.0, 0.0)  # A post is 2 m along.
+            self.rover._drive.put(1.55 if speed == 0.2 else 1.2, 0)  # A cupboard is 2 m along.
             time.sleep(0.25)
             self.hold(0, 1, speed, 2.2)
             self.assertEqual(self.speeds(), (0, 0))
@@ -1070,7 +1070,7 @@ class WebTest(unittest.TestCase):
         state = json.loads(self.call("GET", "/state")[1])
         self.assertAlmostEqual(state["distance"], 1.95)
         self.assertTrue(state["distance_seen"])
-        self.rover._pose = (1.5, 0.0, 0.0)
+        self.rover._drive.put(1.5, 0)
         time.sleep(0.2)
         self.assertAlmostEqual(json.loads(self.call("GET", "/state")[1])["distance"], 0.45)
         settings = {"height": 0.2, "tilt": 3, "width": 0.25}

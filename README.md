@@ -18,7 +18,7 @@ the browser, so there is no app to install on your device.
   stops just in front, and goes after the ball if it rolls away.
 - **Talk through it:** what you type is spoken aloud and shown on its screen.
 - **Give it some character:** eyes that blink, look around and smile.
-- **Try it without a robot**, using the built-in practice mode.
+- **Try it without a robot**, using the built-in practice mode. It drives round a room with furniture in it.
 
 ## Quick start
 

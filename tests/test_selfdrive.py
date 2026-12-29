@@ -127,12 +127,12 @@ class ChaseTest(RoomTest):
     """What it is for: getting to the ball."""
 
     def gap(self, colour="pink"):
-        x, y, _ = self.rover._pose
+        x, y, _ = self.motors.where()
         ball_x, ball_y = self.rover.camera.balls[colour].place()
         return math.hypot(ball_x - x, ball_y - y) - 0.07
 
     def aside(self, colour="pink"):
-        x, y, heading = self.rover._pose
+        x, y, heading = self.motors.where()
         ball_x, ball_y = self.rover.camera.balls[colour].place()
         return math.degrees(math.atan2(ball_y - y, ball_x - x) - heading)
 
@@ -180,7 +180,7 @@ class ChaseTest(RoomTest):
                 self.rover.self_driving.stop()
                 self.wait_for(self.rover._wheels_stopped)
                 time.sleep(0.3)  # They roll on for a moment.
-                self.rover.reset_map()  # Back where it began.
+                self.motors.put(0, 0)  # Back where it began.
 
     def test_stays_still_while_it_cannot_see_the_ball_and_sets_off_when_it_can(self):
         self.put("pink", None)

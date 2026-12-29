@@ -386,7 +386,9 @@ class SleepTest(unittest.TestCase):
 
     def test_switching_off_follow_face_while_asleep_leaves_the_mount_alone(self):
         self.rover.greeter.follow(True)
-        self.wait_for(lambda: self.rover._following)
+        # As far as it goes, and the mount has got there. Asleep before that, it wakes to where the mount was left.
+        self.wait_for(lambda: self.rover._applied_look == self.rover._wanted_look and self.rover._wanted_look[0] == -robot.PAN_LIMIT,
+                      5)
         self.rover.sleep()
         time.sleep(0.1)
         servos, look = self.servos(), self.rover.state()["look"]

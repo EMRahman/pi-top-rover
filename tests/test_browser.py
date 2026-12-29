@@ -1246,6 +1246,92 @@ class BrowserTest(unittest.TestCase):
                 self.wait_for(lambda: self.page("[innerWidth, innerHeight]") == usual)
                 self.swap()
 
+    def slope(self):
+        """How much of the slope in the Speed box is filled in, from 0 to 1, as it looks on the screen."""
+        left, top, width, height = self.page("""(() => {
+            const legend = document.querySelector(".speed legend"), box = legend.getBoundingClientRect();
+            const { width, height } = getComputedStyle(legend, "::after");
+            return [box.right - parseFloat(width), (box.top + box.bottom - parseFloat(height)) / 2, parseFloat(width), parseFloat(height)];
+        })()""")
+        self.assertGreater(width, 50)
+        self.assertGreaterEqual(height, 8)
+        picture = self.browser("photograph", left, top, width, height, 4)
+        # Along the foot of the slope: is each dot the ink, the box's own sand colour, or something between?
+        dots = self.page("""(async () => {
+            const image = new Image();
+            image.src = "data:image/png;base64,%s";
+            await image.decode();
+            const canvas = document.createElement("canvas");
+            canvas.width = image.width;
+            canvas.height = image.height;
+            const pen = canvas.getContext("2d");
+            pen.drawImage(image, 0, 0);
+            const row = pen.getImageData(0, Math.floor(image.height * 0.93), image.width, 1).data;
+            const near = (at, colour) => colour.every((part, i) => Math.abs(row[at + i] - part) < 30);
+            return Array.from({ length: image.width }, (_, x) =>
+                near(x * 4, [0x17, 0x18, 0x1c]) ? "#" : near(x * 4, [0xe8, 0xdc, 0xc4]) ? " " : "-").join("");
+        })()""" % picture)
+        filled = dots.rfind("#") + 1
+        start = len(dots) // 8  # Before this, it is too thin to tell, and the last dots can fall outside it.
+        # Filled from the slow end, then faint but there, up to the top.
+        self.assertRegex(dots[start:-2], "^#*-*$")
+        return filled / len(dots)
+
+    def assert_slope(self, part):
+        self.wait_for(lambda: abs(self.slope() - part) < 0.015, message="the slope isn't filled to {:.2f}".format(part))
+
+    PARTS = (("0.2", 1 / 3), ("0.35", 2 / 3), ("0.6", 1))
+
+    def test_slope_fills_up_to_the_chosen_speed(self):
+        chosen = "document.querySelector('[name=speed]:checked').value"
+        self.assert_slope(1 / 3)  # As soon as the page opens.
+        for way in ("click", "touch"):
+            for value, part in self.PARTS[1:] + self.PARTS[:1]:
+                with self.subTest(way, speed=value):
+                    self.browser(way, "[name=speed][value='{}']".format(value))
+                    if way == "touch":
+                        self.browser("lift")
+                    self.wait_for(lambda: self.page(chosen) == value)
+                    self.assert_slope(part)
+        self.page("document.getElementById('speedometer').focus()")
+        self.press(TAB)
+        self.release(TAB)
+        for key, (value, part) in zip((RIGHT, RIGHT, LEFT, LEFT), self.PARTS[1:] + self.PARTS[1::-1]):
+            with self.subTest("keyboard", speed=value):
+                self.press(key)
+                self.release(key)
+                self.assertEqual(self.page(chosen), value)
+                self.assert_slope(part)
+        self.assertEqual(self.told, [])  # It is only a picture: nothing moved.
+
+    def test_slope_is_right_on_every_screen(self):
+        self.addCleanup(self.browser, "size")
+        for size in (*self.SIZES, (568, 340)):  # The last is for the shortest screens.
+            self.set_size(size)
+            for value, part in self.PARTS:
+                with self.subTest(size=size, speed=value):
+                    self.browser("click", "[name=speed][value='{}']".format(value))
+                    self.assert_slope(part)
+
+    def test_slope_changes_at_once_for_people_who_want_less_motion(self):
+        moving = "document.querySelector('.speed').getAnimations({ subtree: true }).length"
+        choose = "document.querySelector(\"[name=speed][value='%s']\").click(), " + moving
+        self.assertEqual(self.page(choose % "0.6"), 1)
+        self.addCleanup(self.browser, "lessMotion", False)
+        self.browser("lessMotion", True)
+        self.assertEqual(self.page(choose % "0.2"), 0)
+        self.assert_slope(1 / 3)
+
+    def test_slope_shows_no_speed_in_a_browser_without_has(self):
+        self.page("""(() => {
+            const { cssRules } = document.styleSheets[0], sheet = document.styleSheets[0];
+            for (let i = cssRules.length; i--;) if (cssRules[i].selectorText?.includes(":has(")) sheet.deleteRule(i);
+        })()""")
+        for value, _ in self.PARTS:
+            with self.subTest(speed=value):
+                self.browser("click", "[name=speed][value='{}']".format(value))
+                self.assert_slope(0)
+
     def test_focus_outline_goes_round_the_whole_speed_box(self):
         outline = """(() => {
             const style = getComputedStyle(document.querySelector("[name=speed]:checked + span"), "::before");

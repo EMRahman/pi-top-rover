@@ -53,6 +53,8 @@ to the phone.
 | Greet people by itself | **Auto greet** looks every second, and outlines the faces it sees | |
 | Keep someone in view | **Follow face** turns the camera to follow someone it knows. That person's outline has thick blue corners | |
 | Add or remove people | **Faces** | |
+| Let it drive itself to a ball | **Self-driving**: choose **Pink**, **Blue** or **Green**, then **Go**. See [Self-driving](#self-driving) | |
+| Stop it driving itself | The big **Stop** button, or touch the driving pad | Space, Escape or any driving key |
 | Talk | Type at the top. It is spoken and shown on the robot's screen | |
 | Put the robot to sleep | **Sleep** at the top (a moon on a phone). **Wake up** wakes it | |
 | Turn the robot off | Tap the battery, then **Turn off**. The power button on the pi-top starts it again | |
@@ -70,8 +72,8 @@ up with the robot.
 
 The robot's battery level is at the top left. It turns yellow at 20% and red at 10%. To
 save it, the
-camera is only on while a page is open and showing, or while **Auto greet** or
-**Follow face** is on. It goes off after 30 seconds without any of these, and takes a
+camera is only on while a page is open and showing, while **Auto greet** or
+**Follow face** is on, or while **Self-driving** has a ball chosen. It goes off after 30 seconds without any of these, and takes a
 moment to wake up again.
 
 The motors stop when you let go. They also stop within about a second if the
@@ -149,6 +151,8 @@ quiet. The page goes dark and shows a big **Wake up** button.
 - **Auto greet** and **Follow face** keep it awake, because they are meant to work with
   nobody touching the page. You can still press **Sleep**. They stop looking while it
   sleeps, and carry on when it wakes.
+- **Self-driving** doesn't keep it awake while it waits for a ball. Driving to one does. Falling
+  asleep ends it, and it doesn't carry on when the robot wakes: press **Go** again.
 - **Only Wake up wakes it.** Opening the page doesn't. While it is asleep it won't drive,
   turn the camera, talk or look for faces.
 - Waking takes a second or so. The wheels wait until the distance sensor has started
@@ -221,6 +225,85 @@ something since the program started or the robot woke up, or if the sensor is mi
 a hand in front of the sensor to check it: once it sees something, the button turns
 green and says **on**. You can still switch **Auto-stop** off and on at any time.
 
+## Self-driving
+
+The robot can drive with nobody steering. So far it can do one thing: chase a ball. It is
+made for the pink, blue and green table tennis balls that came with it (40 mm across).
+
+**Before you start:** use it on the floor, away from stairs, and stay close enough to catch
+it. The sensor can't see stairs going down, and it can miss thin or soft things such as chair
+legs and curtains. Keep pets and small children out of its way.
+
+1. Put a ball on the floor in front of the robot, up to about 1.5 metres away.
+2. Press **Self-driving** and choose **Pink**, **Blue** or **Green**. The wheels stay still. If the
+   robot sees the ball, there is a white ring round it on the picture. If you drive by hand, the ring
+   goes away until you let go.
+3. Press **Go**. The robot turns to the ball, drives to it slowly, and stops just in front of it. That
+   is about 20 to 25 cm away, as near as **Auto-stop** lets it. If the ball rolls away, it goes
+   after it again.
+4. Press the big **Stop** button when you have had enough.
+
+If it can't see the ball, it stays still and says so. It may turn the camera to where it last saw
+the ball, but it doesn't drive about looking for it. **It sets off again by itself when it
+sees the ball**, so press **Stop** before you pick the robot up or walk off.
+
+It always drives at the **Slow** speed, whatever you chose under **Speed**.
+
+### What stops it
+
+Any of these ends it. It doesn't start again until somebody presses **Go**:
+
+- **Stop** on any phone, tablet or computer that has the page open. So does the driving pad, a
+  driving key, Space or Escape.
+- **Sleep**, or turning the robot off.
+- Closing or hiding the page where **Go** was pressed, going to another window or panel, or
+  losing the Wi-Fi. That page keeps telling the robot that it is still there. If the robot hears
+  nothing for more than half a second, it stops.
+- Switching **Auto-stop** off, or a problem with the distance sensor, the camera, the wheels or
+  the part that looks for the ball. The page says which.
+- Pushing against something for a few seconds without moving.
+
+If something else is between the robot and the ball, it waits until that has gone.
+
+**Go** works only with **Auto-stop** on and a distance sensor that works. If **Auto-stop** still
+says **can't see**, the panel says so: put a hand in front of the sensor to check it first.
+
+**Self-driving** and **Follow face** both turn the camera, so **Go** switches **Follow face** off.
+
+### If it doesn't see the ball, or chases something else
+
+It looks for the colour first. Then the thing must be round, on the floor, and as big as a ball
+would be there. It must find it in three pictures in a row before it moves.
+
+- **Two balls of the same colour that touch** look like one long thing, so it doesn't see
+  either. Move them apart. Different colours can touch.
+- **A ball at the edge of the picture**, or half hidden, doesn't count. Turn the camera to it with
+  the Camera pad.
+- **In a dark room** it sees less. The blue ball is the hardest, because it is so dark. Switch
+  on a light.
+- **It takes something else for a ball.** Something round, the same colour and as big as a ball can
+  fool it. Move that away.
+- **It never sees a ball that is right in front of it.** Press **Adjust** and check the lens height.
+  The robot uses it to work out how big a ball should look.
+
+If it still goes wrong, change the colours:
+
+1. Point the camera at the ball it doesn't see, or at the thing that fools it. Take a photo with the
+   camera button on the page, and save it.
+2. Open the photo in any program with a colour picker that shows hue, saturation and brightness
+   (HSB or HSV). Pick a few places on the ball: the middle, and the darker part near the floor. Leave out the white shine.
+3. Open `rover/balls.py`. `COLOURS` is at the top. For each ball it has the range of `hue`, and the
+   least `strength` (saturation) and `brightness`. Make them just wide enough for what you picked.
+   If something else fools it, make them narrower.
+4. Start the program again, and try it with the wheels off the floor first.
+
+These are in the same file:
+
+- `SPIN` and `STEER` are how fast it turns, on the spot and while driving. If the motors hum but the
+  robot doesn't turn, make `SPIN` a little bigger. If it swings from side to side, make `STEER` smaller.
+- `SIGHTINGS` is how many pictures in a row must show the ball before it moves. Make it bigger if
+  the robot sets off for things that aren't there.
+
 ## Recognising faces
 
 Run this once on the Pi. It downloads two files (39 MB) from OpenCV's collection:
@@ -288,6 +371,19 @@ python3 -m unittest
 Add someone in **Faces**, with any photo, and they walk about in the practice room. Now
 and then they leave for a while and come back, so you can try **Follow face**.
 
+There are also three balls on the floor of the practice room, for **Self-driving**. The pink one rolls
+away now and then, so you can watch the robot go after it.
+
+The practice robot is told where the balls are, so it doesn't try out the part that finds them in
+real pictures. To test that part on made-up pictures, with balls, walls, skin and wood in bright and
+dim light:
+
+```
+uv run --no-project --python 3.11 --with pillow --with "numpy<2" --with opencv-python-headless==4.6.0.66 python -m tests.try_balls
+```
+
+Do that after you change the numbers in `rover/balls.py`. It takes about a minute.
+
 To change the code and copy it to your own robot, see [AGENTS.md](../AGENTS.md).
 
 ## If something is wrong
@@ -298,6 +394,7 @@ To change the code and copy it to your own robot, see [AGENTS.md](../AGENTS.md).
 - **The page says a wheel isn't keeping up:** check it for a loose bolt. See [If a wheel isn't keeping up](#if-a-wheel-isnt-keeping-up).
 - **You want a different PIN:** change `pin` in `data/pin.json` on the Pi (4 to 12 digits) and restart. Every device then has to type the new one.
 - **The page is dark and says the robot is asleep:** press **Wake up**. See [Sleep](#sleep).
+- **It doesn't see the ball, or chases something else:** see [Self-driving](#if-it-doesnt-see-the-ball-or-chases-something-else).
 - **Something is not working:** the page names the part, and the Pi's terminal has the details.
 
 ## Security
@@ -325,7 +422,7 @@ on the same Wi-Fi could still listen in. So:
 
 | Folder | What's in it |
 | --- | --- |
-| `rover/` | The program: `server.py` (web server), `robot.py` (motors, camera, sensors), `faces.py` (recognising people), `face.py` (the robot's own eyes), `wheels.py` (noticing a bad wheel), `pin.py`, `simulator.py` and the page in `web/` |
+| `rover/` | The program: `server.py` (web server), `robot.py` (motors, camera, sensors), `faces.py` (recognising people), `face.py` (the robot's own eyes), `wheels.py` (noticing a bad wheel), `selfdrive.py` (driving with nobody steering, safely), `balls.py` (finding and chasing a ball), `pin.py`, `simulator.py` and the page in `web/` |
 | `examples/` | `robot_moves.py`, a small first program: type a command, the robot makes one short move |
 | `systemd/` | Starts the program when the Pi starts, if you want that |
 | `tests/` | Tests, which need no robot |

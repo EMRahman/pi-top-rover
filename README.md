@@ -14,6 +14,8 @@ the browser, so there is no app to install on your device.
 - **Map where it has been**, and roughly where it saw obstacles.
 - **Greet people by name:** it recognises the faces you add, on the robot itself. The camera
   can turn to follow them too.
+- **Let it drive itself to a ball:** choose the pink, blue or green one and press **Go**. It
+  stops just in front, and goes after the ball if it rolls away.
 - **Talk through it:** what you type is spoken aloud and shown on its screen.
 - **Give it some character:** eyes that blink, look around and smile.
 - **Try it without a robot**, using the built-in practice mode.
@@ -74,7 +76,8 @@ Keep to these rules:
 
 ## Before you drive
 
-- **It cannot see stairs going down.** Auto-stop only knows about things ahead of it.
+- **It cannot see stairs going down.** Auto-stop only knows about things ahead of it. Stay close
+  when it drives itself.
 - **Use it only on a home Wi-Fi you trust.** A PIN protects it, but nothing is encrypted.
   See [Security](docs/GUIDE.md#security).
 

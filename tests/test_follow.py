@@ -148,6 +148,11 @@ class FollowTest(RoomTest):
         room = self.following((ADA, 25, 12, 0.2))
         self.assert_looks_at(room, 25, 12)
         time.sleep(0.6)
+        # Now and then it checks that this is still the same person. If that came at the end of the short
+        # gap, being sure again would take nearly as long as GONE_AFTER, so begin just after such a check.
+        checks = room.used.count("look_where")
+        self.wait_for(lambda: room.used.count("look_where") > checks)
+        time.sleep(0.3)
         there, people = room.wanted(), room.people
         room.people = []
         time.sleep(GONE_AFTER * 0.6)

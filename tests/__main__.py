@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 # How many parts to split the slow files into. Any other file is one part.
-PARTS = {"tests.test_browser": 5, "tests.test_follow": 3, "tests.test_rover": 2, "tests.test_sleep": 2}
+PARTS = {"tests.test_browser": 7, "tests.test_follow": 3, "tests.test_rover": 2, "tests.test_selfdrive": 3, "tests.test_sleep": 2}
 TIME_LIMIT = 300  # Seconds. A part that takes longer is stuck, and is ended.
 
 

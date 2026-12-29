@@ -10,8 +10,10 @@ import tempfile
 import time
 from pathlib import Path
 
+from .balls import BALL, LENS_TO_FRONT, BallChase
 from .faces import Greeter
 from .robot import DISTANCE_MAX, SERVO_SCALE, Gauge, Output, Rover
+from .selfdrive import SelfDriving
 
 # Coloured posts in the room: metres forward, metres left, colour.
 POSTS = [
@@ -20,6 +22,7 @@ POSTS = [
     (-1.8, -0.9, "#e0569b"),
 ]
 FIELD_OF_VIEW = math.radians(60)
+HEIGHT_OF_LENS = 0.12  # metres above the floor
 WIDTH, HEIGHT = 640, 480
 FOCAL = WIDTH / 2 / math.tan(FIELD_OF_VIEW / 2)
 
@@ -124,6 +127,24 @@ class Person:
                 return self.DISTANCE * math.cos(angle), self.DISTANCE * math.sin(angle)
 
 
+class Ball:
+    """A ball on the floor. Given a second place, it rolls there and back now and then."""
+
+    STAYS, ROLLS = 20, 2  # Seconds that it lies still, and that it takes to roll.
+
+    def __init__(self, paint, *places):
+        self.paint = paint
+        self._places = places
+        self._since = time.monotonic()
+
+    def place(self):
+        """Metres forward and left of where the robot started."""
+        trip, now = divmod((time.monotonic() - self._since) / (self.STAYS + self.ROLLS), 1)
+        start, end = (self._places[int(trip + i) % len(self._places)] for i in (0, 1))
+        rolled = max(0, now * (self.STAYS + self.ROLLS) - self.STAYS) / self.ROLLS
+        return tuple(a + (b - a) * rolled for a, b in zip(start, end))
+
+
 class Camera:
     """Draws what the robot would see, as an SVG picture."""
 
@@ -135,6 +156,8 @@ class Camera:
         self._pan_tilt = pan_tilt
         self.rover = None
         self.person = Person()
+        self.balls = {"pink": Ball("#e8506e", (1.0, 0.35), (1.2, 0.75)), "blue": Ball("#1b3f9c", (1.3, -0.3)),
+                      "green": Ball("#22b25f", (0.75, -0.3))}
         self._resting = False
 
     def rest(self):
@@ -172,6 +195,30 @@ class Camera:
         half = 0.09 * scale
         return [((across - half) / WIDTH, (down - half) / HEIGHT, 2 * half / WIDTH, 2 * half / HEIGHT)]
 
+    def picture(self, after, timeout=1.0):
+        """For the pretend ball finder: the balls in view, as a colour and the box round each."""
+        if self._resting:
+            return None
+        seen = []
+        for colour, (_, across, down, half) in self._balls_in_view():
+            box = (across - half) / WIDTH, (down - half) / HEIGHT, 2 * half / WIDTH, 2 * half / HEIGHT
+            if box[0] > 0 and box[1] > 0 and box[0] + box[2] < 1 and box[1] + box[3] < 1:
+                seen.append((colour, box))
+        return after + 1, seen, time.monotonic()
+
+    def _balls_in_view(self):
+        """Each ball's colour, and its distance, place and size in the picture."""
+        for colour, ball in self.balls.items():
+            seen = self._see(*ball.place())
+            if seen:
+                depth, across, scale = seen
+                yield colour, (depth, across, self._horizon() + (HEIGHT_OF_LENS - BALL / 2) * scale, BALL / 2 * scale)
+
+    def _draw_ball(self, colour, across, down, size):
+        return ('<ellipse cx="{:.1f}" cy="{:.1f}" rx="{r:.1f}" ry="{r:.1f}" fill="{}"/>'
+                '<ellipse cx="{:.1f}" cy="{:.1f}" rx="{s:.1f}" ry="{s:.1f}" fill="#fff" opacity=".5"/>').format(
+            across, down, self.balls[colour].paint, across - 0.3 * size, down - 0.4 * size, r=size, s=0.2 * size)
+
     def _draw_person(self, across, horizon, scale):
         head, size = horizon - Person.HEAD * scale, 0.1 * scale
         return (
@@ -192,6 +239,8 @@ class Camera:
         if person:
             depth, across, scale = person
             shapes.append((depth, self._draw_person(across, horizon, scale)))
+        for colour, (depth, *where) in self._balls_in_view():
+            shapes.append((depth, self._draw_ball(colour, *where)))
         for post_x, post_y, colour in POSTS:
             post = self._see(post_x, post_y)
             if post:
@@ -209,15 +258,22 @@ class Camera:
 
 
 def pretend_distance(rover):
-    """How far the nearest post is, in the sensor's narrow view ahead."""
+    """How far the nearest post or ball is, in the sensor's narrow view ahead."""
     x, y, heading = rover._pose
+
+    def look(there_x, there_y):
+        dx, dy = there_x - x, there_y - y
+        return dx * math.cos(heading) + dy * math.sin(heading), abs(-dx * math.sin(heading) + dy * math.cos(heading))
+
     nearest = DISTANCE_MAX
     for post_x, post_y, _ in POSTS:
-        dx, dy = post_x - x, post_y - y
-        ahead = dx * math.cos(heading) + dy * math.sin(heading)
-        aside = abs(-dx * math.sin(heading) + dy * math.cos(heading))
+        ahead, aside = look(post_x, post_y)
         if ahead > 0 and aside < 0.09 + ahead * 0.13:
             nearest = min(nearest, max(0.02, ahead - 0.05))
+    for ball in rover.camera.balls.values():
+        ahead, aside = look(*ball.place())
+        if 0 < ahead < 0.5 and aside < 0.05:  # It only notices something so small close up.
+            nearest = min(nearest, max(0.02, ahead - LENS_TO_FRONT - BALL / 2))
     return round(nearest, 2) if nearest < DISTANCE_MAX else None
 
 
@@ -245,6 +301,13 @@ class PretendFaces:
         return picture
 
 
+class PretendBallFinder:
+    """The practice camera's "picture" already says where the balls are."""
+
+    def find(self, picture, colour):
+        return [box for seen, box in picture if seen == colour]
+
+
 def pretend_to_speak(text, over):
     print('Robot says: "{}"'.format(text), flush=True)
     over.wait(min(4, 0.5 + len(text) * 0.06))
@@ -255,7 +318,7 @@ def connect():
     camera = Camera(pan_tilt)
     folder = tempfile.TemporaryDirectory()  # Practice settings are forgotten.
     guide_file = Path(folder.name) / "guide.json"
-    guide_file.write_text('{"height": 0.12, "tilt": 0, "width": 0.2}')
+    guide_file.write_text('{{"height": {}, "tilt": 0, "width": 0.2}}'.format(HEIGHT_OF_LENS))
     drive = Drive()
     rover = Rover(drive=drive, pan_tilt=pan_tilt, camera=camera, gyro=drive.gyroscope,
                   voice=Output("voice", pretend_to_speak),
@@ -268,4 +331,5 @@ def connect():
     # The real one takes about this long to start again.
     rover.distance = Gauge("distance", lambda: pretend_distance(rover), 0.1, start=lambda: time.sleep(0.5))
     rover.greeter = Greeter(camera.faces, rover.greet, lambda: PretendFaces(camera.person), folder.name, mount=rover)
+    rover.self_driving = SelfDriving(rover, lambda colour: BallChase(colour, PretendBallFinder()))
     return rover

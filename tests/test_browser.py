@@ -22,7 +22,7 @@ from unittest import mock
 
 from rover import simulator
 from rover.pin import Pin
-from rover.robot import DRIVE_TIMEOUT, Gauge
+from rover.robot import DRIVE_TIMEOUT, BusyError, Gauge
 from rover.server import make_server
 
 
@@ -1723,11 +1723,14 @@ class BrowserTest(unittest.TestCase):
                  marks: find("lines", near(0x6c, 0xc8, 0xff)), boxes: faceBoxes() };
     })()"""
 
-    def add_person(self, *degrees):
-        """Someone who stands still, that many degrees to the left. Gives a list to change where."""
-        # The mount nods when it starts, and the face leaves the picture for a moment.
+    def wait_for_mount(self):
+        """It nods when it starts, and a face or a ball leaves the picture for a moment."""
         self.wait_for(lambda: self.rover._applied_look is not None and self.rover._settle_at is None
                       and self.rover._pan_tilt.tilt_servo.angle == 0)
+
+    def add_person(self, *degrees):
+        """Someone who stands still, that many degrees to the left. Gives a list to change where."""
+        self.wait_for_mount()
         self.rover.distance = None  # So that nothing but the path lines is drawn as well as outlines.
         self.page("document.getElementById('showLines').click()")
         self.wait_for(lambda: self.page(self.OUTLINE)["white"] is None)  # Drawn again, without "1 m".
@@ -1900,6 +1903,465 @@ class BrowserTest(unittest.TestCase):
             }
             return [marks, face > 500];
         })()"""), [0, True])
+
+    # --- Self-driving -------------------------------------------------------
+
+    COLOURS = {"pink": (0xe8, 0x50, 0x6e), "blue": (0x1b, 0x3f, 0x9c), "green": (0x22, 0xb2, 0x5f)}
+
+    def put_balls(self, **places):
+        """Metres ahead and left of where the robot started. The usual places are too far to reach in a test."""
+        for colour, where in {"pink": (1.5, 0.1), "blue": (0.9, -0.3), "green": (0.9, 0.45), **places}.items():
+            self.rover.camera.balls[colour].place = lambda where=where: where
+
+    def self_news(self):
+        return self.rover.state()["self_driving"]
+
+    def says(self):
+        return self.page("document.getElementById('selfSays').textContent")
+
+    def pick(self, colour="pink"):
+        """Open the panel if need be, choose a ball, and wait until the page outlines it."""
+        if not self.shown("selfDrive"):
+            self.browser("click", "#openSelfDrive")
+        self.browser("click", "[name=ball][value={}]".format(colour))
+        self.wait_for(lambda: self.self_news()["what"] == colour and self.page("ballBoxes().length"))
+
+    def is_ready(self):
+        """Would Go set it off? After any stop, the page needs a moment to choose the ball again."""
+        return "I can see the" in self.says() and self.page("ballBoxes().length") and self.self_news()["outline"]
+
+    def press_go(self):
+        time.sleep(max(0, getattr(self, "stopped_at", 0) + 1.05 - time.monotonic()))  # Not a second tap on Stop.
+        self.wait_for(self.is_ready)
+        self.browser("click", "#go")
+
+    def chase(self, colour="pink"):
+        self.pick(colour)
+        self.press_go()
+        self.wait_for(lambda: self.self_news()["going"] and self.wheels()[0] > 0, message="it didn't set off")
+        self.wait_for(lambda: self.is_on_top("stop"))
+        self.assertFalse(self.is_going())  # It isn't the page that drives.
+
+    def assert_chase_ends(self, seconds=0.6, why="", stays=0.7):
+        """The wheels stop, and stay still with the ball in view, though the page is still open."""
+        self.wait_for(lambda: self.wheels() == (0, 0) and not self.self_news()["going"], seconds, "it didn't stop in time")
+        self.stopped_at = time.monotonic()
+        self.assertIn(why, self.self_news()["ended"]["why"])
+        end = time.monotonic() + stays
+        while time.monotonic() < end:
+            self.assertEqual((self.wheels(), self.self_news()["going"]), ((0, 0), False), "it set off again")
+            time.sleep(0.02)
+
+    def hold_up(self, path):
+        """Requests to this path wait until the page calls carryOn()."""
+        self.page("""{
+            const send = window.usual = window.fetch;
+            const held = new Promise(done => { window.carryOn = done; });
+            window.fetch = async (to, options) => {
+                if (to !== "%s") return send(to, options);
+                await held;
+                return send(to, { ...options, signal: undefined });
+            };
+        }""" % path)
+
+    def test_choose_a_ball_and_go_to_it(self):
+        self.put_balls(green=(0.6, -0.12))
+        self.assertFalse(self.shown("selfDrive"))
+        self.browser("click", "#openSelfDrive")
+        self.wait_for(lambda: self.is_on_top("go"))
+        care = self.page("document.getElementById('selfCare').textContent")
+        for words in ("on the floor", "away from stairs", "stay close", "can't see stairs going down"):
+            self.assertIn(words, care)
+        self.assertEqual(self.page("document.querySelector('#balls legend').textContent"), "Chase a ball")
+        self.assertEqual(self.page("[...document.querySelectorAll('#balls label')].map(at => at.innerText.trim())"),
+                         ["Pink", "Blue", "Green"])
+        self.assertIsNone(self.self_news()["number"])  # Nothing is chosen, so nothing looks.
+        self.browser("click", "#go")
+        self.wait_for(lambda: self.says() == "Choose a ball first.")
+
+        for colour in ("pink", "blue", "green"):
+            self.pick(colour)
+            self.wait_for(lambda: self.says() == "I can see the {} ball.".format(colour))
+        time.sleep(0.5)
+        self.assertEqual((self.wheels(), self.told, self.self_news()["going"]), ((0, 0), [], False))
+        self.assertFalse(self.shown("stop"))
+
+        self.press_go()
+        self.wait_for(lambda: self.wheels()[0] > 0 and self.says() == "Chasing the green ball.")
+        for hidden in ("go", "balls", "selfDone", "selfCare"):
+            self.assertFalse(self.shown(hidden), hidden)
+        self.wait_for(lambda: self.says() == "There! I'm at the green ball.", 8)
+        self.wait_for(lambda: self.wheels() == (0, 0), 0.5)
+        self.assertTrue(self.is_on_top("stop"))  # It is still on: the ball may roll away.
+        self.put_balls(green=(1.2, -0.3))
+        self.wait_for(lambda: self.wheels()[0] > 0 and self.says() == "Chasing the green ball.", 6)
+        self.put_balls(green=(-3, 0))
+        self.wait_for(lambda: "Looking for the green ball" in self.says())
+        self.wait_for(lambda: self.wheels() == (0, 0), 0.5)
+        self.browser("click", "#stop")
+        self.assert_chase_ends(why="Somebody pressed Stop")
+        self.wait_for(lambda: self.is_on_top("go") and "Stopped. Somebody pressed Stop." in self.says())
+        self.browser("click", "#selfDone")
+        self.wait_for(lambda: not self.shown("selfDrive"))
+        self.wait_for(lambda: self.self_news()["number"] is None, 1)
+        self.assertEqual(self.told, [])
+
+    def assert_each_ends_it(self, ways):
+        self.put_balls()
+        for name, stop, back, why in ways:
+            with self.subTest(name):
+                self.chase()
+                stop()
+                self.assert_chase_ends(why=why)
+                if back:
+                    back()
+                self.wait_for(lambda: not self.is_going() and self.wheels() == (0, 0))
+
+    def test_every_key_and_button_that_stops_a_chase(self):
+        pressed, driving = "Somebody pressed Stop", "driving controls"
+        keep = lambda key: (lambda: self.press(key), lambda: self.release(key))
+        lift = lambda: self.browser("lift")
+        self.assert_each_ends_it((
+            ("Stop", lambda: self.browser("click", "#stop"), None, pressed),
+            ("a finger down on Stop", lambda: self.browser("touch", "#stop"), lift, pressed),
+            ("Space", *keep(SPACE), pressed),
+            ("Escape", *keep(ESCAPE), pressed),
+            ("the middle of the pad", lambda: self.browser("touch", "#drive", 0, 0), lift, ""),
+            ("Auto-stop switched off", lambda: self.browser("click", "#autoStop"),
+             lambda: self.browser("click", "#autoStop"), "Auto-stop was switched off"),
+        ))
+
+    def test_a_person_who_drives_takes_over_from_a_chase(self):
+        self.put_balls()
+        for name, begin, end in (("pad", lambda: self.browser("touch", "#drive", 0, -0.8), lambda: self.browser("lift")),
+                                 ("key", lambda: self.press(S), lambda: self.release(S))):
+            with self.subTest(name):
+                self.chase()
+                begin()
+                self.wait_for(lambda: self.wheels()[0] < 0, 0.6, "it didn't do what the person wants")
+                self.assertFalse(self.self_news()["going"])
+                end()
+                self.assert_stops()
+                self.assert_chase_ends()
+
+    def test_losing_or_hiding_the_page_ends_a_chase(self):
+        gone = "The page that pressed Go was closed, or lost its connection"
+
+        def hide(hidden):
+            self.page("""Object.defineProperty(document, "hidden", { configurable: true, get: () => %s });
+                         document.dispatchEvent(new Event("visibilitychange"))""" % json.dumps(hidden))
+
+        def offline():  # As when Wi-Fi drops. The page can't say that it should stop.
+            self.page("""window.send = window.fetch;
+                         window.fetch = (path, options) => new Promise((_, fail) =>
+                             options.signal.addEventListener("abort", () => fail(new Error("offline"))));""")
+
+        self.put_balls()
+        for name, lose, back, seconds, why in (
+                ("hidden", lambda: hide(True), lambda: hide(False), 0.6, "Somebody pressed Stop"),
+                ("another window in front", lambda: self.page("dispatchEvent(new Event('blur'))"), None, 0.6, ""),
+                ("Wi-Fi drops", offline, lambda: self.page("window.fetch = window.send"), DRIVE_TIMEOUT + 0.5, gone),
+                ("the page hangs", lambda: self.page("setTimeout(() => { const end = Date.now() + 1500; while (Date.now() < end); })"),
+                 None, DRIVE_TIMEOUT + 0.5, gone)):
+            with self.subTest(name):
+                self.chase()
+                lose()
+                self.assert_chase_ends(seconds, why, stays=1)
+                if back:
+                    back()
+                    self.assert_chase_ends(why=why)  # Not even now that the page is back.
+        for name, leave in (("loaded again", "location.reload()"), ("closed", "location.href = 'about:blank'")):
+            with self.subTest(name):
+                self.wait_for(lambda: self.page("document.readyState") == "complete" and self.shown("openSelfDrive"))
+                self.chase()
+                self.page(leave)
+                self.assert_chase_ends(DRIVE_TIMEOUT + 0.5)
+
+    def test_a_chase_ends_when_something_else_takes_over_the_page(self):
+        self.laptop()
+        self.put_balls()
+        self.chase()
+        self.browser("click", "#openKeys")
+        self.assert_chase_ends()
+        self.browser("click", "#keysDone")
+        self.chase()
+        self.browser("click", "#battery")  # This asks whether to turn the robot off.
+        self.assert_chase_ends()
+        self.browser("click", "#keepOn")
+        self.chase()
+        self.rover.power_off = mock.Mock(side_effect=OSError("not allowed"))
+        with self.assertRaises(OSError):
+            self.rover.turn_off()  # As if from another page.
+        self.assert_chase_ends(why="turning off")
+
+    def test_sleep_ends_a_chase_and_waking_does_not_bring_it_back(self):
+        self.put_balls()
+        self.chase()
+        self.browser("click", "#sleep")
+        self.wait_for(self.is_asleep, 2)
+        self.assert_chase_ends()
+        self.wake()
+        self.wait_for(lambda: self.rover.distance.seen and self.page("ballBoxes().length"))  # It looks for it again,
+        self.assert_chase_ends(stays=1)  # but only Go moves the wheels.
+        self.press_go()
+        self.wait_for(lambda: self.wheels()[0] > 0)
+
+    def test_a_late_go_cannot_set_it_off(self):
+        self.put_balls()
+        self.pick()
+        self.hold_up("/self-drive/go")
+        self.browser("click", "#go")
+        self.wait_for(lambda: self.is_on_top("stop"))  # At once, before the robot has answered.
+        self.assertEqual(self.says(), "Setting off…")
+        self.browser("click", "#stop")
+        self.wait_for(lambda: not self.shown("stop"))
+        self.page("carryOn()")
+        end = time.monotonic() + 1
+        while time.monotonic() < end:
+            self.assertEqual((self.wheels(), self.self_news()["going"]), ((0, 0), False))
+            time.sleep(0.02)
+
+    def test_a_stop_on_another_page_overtakes_a_go_on_its_way(self):
+        self.put_balls()
+        self.pick()
+        self.wait_for(self.is_ready)
+        self.hold_up("/self-drive/go")
+        self.browser("click", "#go")
+        self.wait_for(lambda: self.is_on_top("stop"))
+        self.rover.drive(0, 0, 0.2, "another page", 1, 1)
+        self.page("carryOn()")
+        end = time.monotonic() + 1
+        while time.monotonic() < end:
+            self.assertEqual((self.wheels(), self.self_news()["going"]), ((0, 0), False))
+            time.sleep(0.02)
+        self.wait_for(self.is_ready)  # The page looks for the ball again, and only a new press sets it off.
+        self.page("window.fetch = window.usual")
+        self.browser("click", "#go")
+        self.wait_for(lambda: self.wheels()[0] > 0)
+
+    def test_the_page_keeps_listening_while_the_answer_to_go_is_late(self):
+        """The robot refuses Go, and the page hears that this number is over before it hears why."""
+        self.put_balls()
+        self.pick()
+        self.wait_for(self.is_ready)
+        self.page("""{
+            const send = window.fetch;
+            const held = new Promise(done => { window.carryOn = done; });
+            window.fetch = async (to, options) => {
+                const reply = await send(to, options);
+                if (to === "/self-drive/go") await held;
+                return reply;
+            };
+        }""")
+        with mock.patch.object(type(self.rover.self_driving), "_not_ready", lambda _: "Somebody is driving. Let go first"):
+            number = self.self_news()["number"]
+            self.browser("click", "#go")
+            self.wait_for(lambda: self.self_news()["number"] != number)
+        self.wait_for(lambda: self.is_ready() and self.is_on_top("go"), 3, "the page stopped listening to the robot")
+        newer = self.self_news()["number"]
+        self.assertGreater(newer, number)
+        self.page("carryOn()")
+        self.wait_for(lambda: "Somebody is driving. Let go first." in self.says())  # It still says why.
+        time.sleep(0.4)
+        self.assertEqual(self.self_news()["number"], newer)  # That late answer doesn't end the new number.
+        self.assertEqual((self.wheels(), self.self_news()["going"]), ((0, 0), False))
+
+    def test_space_and_escape_overtake_a_go_from_another_page(self):
+        self.put_balls()
+        for key in (SPACE, ESCAPE):
+            with self.subTest(key=key[1]):
+                driving = self.rover.self_driving
+                number = driving.choose("pink")  # Another page, where Go is about to be pressed.
+                end = time.monotonic() + 0.6
+                while time.monotonic() < end:  # By then, this page has heard that a ball is chosen.
+                    self.assertTrue(driving.still_here(number))
+                    time.sleep(0.05)
+                self.press(key)
+                self.wait_for(lambda: not driving.still_here(number), 1)
+                self.release(key)
+                with self.assertRaisesRegex(BusyError, "too late"):
+                    driving.go(number)
+
+    def test_the_ball_is_looked_for_again_after_driving_by_hand(self):
+        self.put_balls()
+        self.pick()
+        self.press(W)
+        self.assert_drives()
+        self.wait_for(lambda: self.says() == "I'll look for the ball when you let go.")
+        self.assertIsNone(self.self_news()["number"])
+        self.release(W)
+        self.assert_stops()
+        self.wait_for(self.is_ready)
+        self.assertEqual(self.wheels(), (0, 0))
+
+    def test_closing_the_panel_while_a_ball_is_being_chosen(self):
+        self.put_balls()
+        self.hold_up("/self-drive/choose")
+        self.browser("click", "#openSelfDrive")
+        self.browser("click", "[name=ball][value=pink]")
+        self.browser("click", "#selfDone")
+        self.page("carryOn()")
+        time.sleep(DRIVE_TIMEOUT + 0.5)
+        self.assertIsNone(self.self_news()["number"])  # Nothing goes on looking,
+        self.pick()  # and it can be opened again.
+
+    def test_a_quick_second_tap_on_stop_does_nothing_else(self):
+        self.put_balls()
+        self.addCleanup(self.browser, "size")
+        for size in ((390, 844), (568, 320), (1280, 800)):
+            with self.subTest(size=size):
+                self.set_size(size)
+                self.chase()
+                self.page("""document.getElementById("stop").addEventListener("pointerdown", () => {
+                    const began = performance.now(), again = setInterval(() => { // As if it were just under the finger.
+                        if (performance.now() - began > 850) clearInterval(again); else document.getElementById("go").click();
+                    }, 50);
+                }, { once: true })""")
+                self.browser("click", "#stop")
+                self.assert_chase_ends(why="Somebody pressed Stop", stays=1)
+
+    def test_every_page_can_stop_a_chase(self):
+        self.put_balls()
+        stops = (("Stop", lambda: self.browser("click", "#stop"), None),
+                 ("Space", lambda: self.press(SPACE), lambda: self.release(SPACE)),
+                 ("Escape", lambda: self.press(ESCAPE), lambda: self.release(ESCAPE)))
+        for name, stop, back in stops:
+            with self.subTest(name):
+                driving, there = self.rover.self_driving, threading.Event()  # Another page, which isn't told to stop.
+                numbers, pressed = [driving.choose("pink")], threading.Event()
+
+                def tell():
+                    while not there.wait(0.1):
+                        # Like the page: if a busy computer made it miss its turn before Go, it chooses again.
+                        if not driving.still_here(numbers[-1]) and not pressed.is_set():
+                            numbers.append(driving.choose("pink"))
+
+                threading.Thread(target=tell, daemon=True).start()
+                self.addCleanup(there.set)
+                self.wait_for(lambda: self.self_news()["outline"])
+                pressed.set()
+                driving.go(numbers[-1])
+                self.wait_for(lambda: self.wheels()[0] > 0 and self.is_on_top("stop"))
+                self.wait_for(lambda: self.says() == "Chasing the pink ball.")
+                stop()
+                self.assert_chase_ends(why="Somebody pressed Stop")
+                there.set()
+                if back:
+                    back()
+                self.wait_for(lambda: not self.shown("selfDrive"))  # It wasn't open on this page.
+
+    def test_go_says_why_it_cannot(self):
+        self.put_balls()
+        self.pick()
+        self.browser("click", "#autoStop")
+        self.wait_for(lambda: self.says() == "Can't go yet. Auto-stop is off. It must be on.")
+        self.browser("click", "#go")
+        self.wait_for(lambda: self.is_on_top("go") and "Auto-stop is off" in self.says())
+        self.browser("click", "#autoStop")
+        self.wait_for(lambda: self.rover.auto_stop)
+        time.sleep(0.8)  # Switching it on doesn't set it off.
+        self.assertEqual((self.wheels(), self.self_news()["going"]), ((0, 0), False))
+
+        reading = self.rover.distance
+        self.rover.distance = None
+        self.pick("green")
+        self.wait_for(lambda: "distance sensor isn't working" in self.says())
+        self.browser("click", "#go")
+        time.sleep(0.4)
+        self.assertEqual((self.wheels(), self.self_news()["going"]), ((0, 0), False))
+        self.rover.distance = Gauge("distance", lambda: None, 0.05)
+        self.pick("pink")
+        self.wait_for(lambda: "Auto-stop can't see anything yet. Put a hand in front of the sensor to check it."
+                      in self.says())  # Before Go.
+        self.rover.distance = reading
+        self.wait_for(lambda: self.says() == "I can see the pink ball.")
+
+    def test_a_chase_is_slow_though_the_page_is_on_fast(self):
+        self.put_balls()
+        self.browser("click", "[name=speed][value='0.6']")
+        self.chase()
+        fastest = 0
+        end = time.monotonic() + 1.5
+        while time.monotonic() < end:
+            fastest = max(fastest, *self.wheels())
+            time.sleep(0.01)
+        most = 0.2 * self.rover._drive.max_motor_speed
+        self.assertGreater(fastest, most * 0.9)
+        self.assertLess(fastest, most * 1.3)  # The outer wheel goes a bit faster in a bend.
+        self.browser("click", "#stop")
+
+    def test_go_switches_follow_face_off(self):
+        self.put_balls()
+        self.rover.greeter.save("", "Ada", "Hi", b"photo")
+        self.browser("click", "#followFace")
+        self.wait_for(lambda: self.rover.greeter.following)
+        self.browser("click", "#openSelfDrive")
+        self.browser("click", "[name=ball][value=pink]")
+        self.rover.look(0, 0)  # Follow face may have turned the camera away from the ball.
+        self.wait_for(lambda: self.self_news()["outline"])
+        self.press_go()
+        self.wait_for(lambda: self.wheels()[0] > 0)
+        self.assertFalse(self.rover.greeter.following)
+        self.wait_for(lambda: self.page("document.getElementById('followFace').getAttribute('aria-pressed')") == "false")
+        self.page("document.getElementById('followFace').click()")
+        time.sleep(0.4)
+        self.assertFalse(self.rover.greeter.following)
+        self.assertTrue(self.self_news()["going"])
+        self.browser("click", "#stop")
+
+    def test_the_ball_is_outlined_and_the_panel_fits_on_every_screen(self):
+        self.addCleanup(self.browser, "size")
+        self.wait_for_mount()
+        self.put_balls(pink=(0.45, 0))
+        self.pick()
+        near = "(...got) => got[3] > 250 && [{}, {}, {}].every((n, i) => Math.abs(n - got[i]) < 3)"
+        outline = self.OUTLINE.replace("near(0xf2, 0xc9, 0xa1)", near.format(*self.COLOURS["pink"]))
+        self.rover.distance = Gauge("distance", lambda: None, 0.05)  # So that nothing else is drawn,
+        self.page("document.getElementById('showLines').click()")  # nor the path lines.
+        self.rover.distance.seen = True
+        boxes = """[...document.querySelectorAll("#balls label, #selfDrive .pill, #selfDrive p")]
+            .filter(at => at.offsetParent).map(at => at.getBoundingClientRect())
+            .map(({ left, top, right, bottom }) => [left, top, right, bottom])"""
+        for going in (False, True):
+            for size in ((320, 568), *self.SIZES):
+                with self.subTest(size=size, going=going):
+                    self.set_size(size)
+                    if going and not self.self_news()["going"]:
+                        self.put_balls(pink=(1.5, 0))
+                        self.chase()
+                    self.wait_for(lambda: self.page("ballBoxes().length"))
+                    time.sleep(0.15)
+                    view, seen = self.page("[document.querySelector('.view').getBoundingClientRect().toJSON(), %s]" % boxes)
+                    self.assertEqual(len(seen), 2 if going else 7)
+                    for i, one in enumerate(seen):
+                        self.assertTrue(one[0] >= view["left"] and one[1] >= view["top"] and one[2] <= view["right"]
+                                        and one[3] <= view["bottom"], one)
+                        self.assertFalse([other for other in seen[i + 1:] if self.overlap(one, other)], one)
+                    if going:
+                        self.assertTrue(self.is_on_top("stop"))
+                        self.assertGreaterEqual(seen[0][2] - seen[0][0], (view["right"] - view["left"]) * 0.9)  # Large.
+                        self.assertGreaterEqual(seen[0][3] - seen[0][1], 52)
+                        continue
+                    self.assertTrue(all(self.is_on_top(id) for id in ("go", "selfDone")))
+                    found = self.page(outline)
+                    ball, ring = found["face"], found["white"]
+                    self.assertLess(math.dist((ball["x"], ball["y"]), (ring["x"], ring["y"])), 3, found)
+                    self.assertTrue(ball["w"] < ring["w"] < ball["w"] * 2.5, found)
+                    self.assertIsNone(found["marks"])
+                    self.assertGreater(ball["y"], seen[-1][3])  # The panel leaves the floor close by in view.
+        self.wait_for(lambda: self.page(outline)["marks"])  # The marks show that it is being followed.
+        self.browser("click", "#stop")
+
+    def test_the_outline_goes_when_the_ball_does(self):
+        self.put_balls()
+        self.pick()
+        self.put_balls(pink=(-3, 0))
+        self.wait_for(lambda: not self.page("ballBoxes().length"), 1.8)
+        self.wait_for(lambda: "I can't see the pink ball yet" in self.says())
+        self.put_balls()
+        self.wait_for(lambda: self.page("ballBoxes().length"))
+        self.browser("click", "#selfDone")
+        self.wait_for(lambda: not self.page("ballBoxes().length"), 1)
 
     def test_page_icons_decode_in_browser(self):
         loaded = self.page("""Promise.all([...document.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]')].map(

@@ -129,6 +129,16 @@ class FaceEngine:
         return self._print(pixels, faces[0]), buffer.getvalue()
 
 
+def outline(when, look, boxes, followed=None):
+    """What the page needs to draw a line round each of these: faces, or a ball.
+
+    "at" is when the picture came, "look" is which way the camera pointed in it, and "boxes"
+    has x, y, width and height as parts of the picture, and whether that is the one to follow.
+    """
+    return {"at": round(when, 3), "look": [round(angle, 2) for angle in look],
+            "boxes": [[round(part, 4) for part in box] + [i == followed] for i, box in enumerate(boxes)]}
+
+
 def valid_people(people):
     if not isinstance(people, dict):
         return False
@@ -362,12 +372,7 @@ class Greeter:
     # --- Outlines round the faces, for the page -------------------------------
 
     def outlines(self):
-        """The faces in the newest look, or None. This never waits for a look to finish.
-
-        "at" is when that picture came, "look" is which way the camera pointed in it, and
-        "boxes" has x, y, width and height as parts of the picture, and whether the camera
-        is following that face.
-        """
+        """The faces in the newest look, as outline() gives them, or None. This never waits for a look to finish."""
         with self._outline_lock:
             if self._outlines is None or time.monotonic() > self._outlines[1]:
                 return None
@@ -378,8 +383,7 @@ class Greeter:
         turn, when, look = taken
         until = {"followed": when + OUTLINE_FOLLOWED, "greeted": when + OUTLINE_GREETED,
                  "asked": time.monotonic() + OUTLINE_ASKED}[kind]
-        shown = {"at": round(when, 3), "look": [round(angle, 2) for angle in look],
-                 "boxes": [[round(part, 4) for part in box] + [i == followed] for i, box in enumerate(boxes)]}
+        shown = outline(when, look, boxes, followed)
         with self._outline_lock:
             if turn == self._outline_turn and not self._paused:
                 self._outlines = (shown, until, kind) if boxes else None

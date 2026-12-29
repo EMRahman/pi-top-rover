@@ -661,6 +661,7 @@ function showSleep(how, number) {
   if (how === "asleep") { // An old picture must never look like a live one.
     picture.getContext("2d").clearRect(0, 0, picture.width, picture.height);
     painted = false;
+    faces = [];
   }
   $("asleepTitle").textContent = how === "waking" ? "Waking up…" : "The robot is asleep";
   $("wake").hidden = how === "waking";
@@ -1073,13 +1074,80 @@ function along(travelled, left) {
   return [(curve - left) * Math.sin(turned) - AXLE, curve - (curve - left) * Math.cos(turned)];
 }
 
+/* ---- Outlines round the faces the robot sees ----
+   A box comes from the picture the robot looked at, and the picture showing now was taken a
+   little later. So work out which way each face was, and put it where that is in this one,
+   going by how far the camera has turned in between. Someone walking has moved too, so carry
+   on the way they were going since the look before. */
+const NEWS = 1000; // Without news from the robot for this long (ms), show no outlines.
+const AHEAD = 0.6; // The most seconds to carry on for. They may have stopped.
+const DEGREE = Math.PI / 180;
+let faces = [], facesAt = 0, lookedAt = null; // Asked for when, by the page's clock, and seen when, by the robot's.
+let pictureFrom = null; // For the picture showing now: degrees left, degrees up, and when by the robot's clock.
+function showFaces(news, asked, lens) {
+  facesAt = asked;
+  if (!news) { faces = []; lookedAt = null; return; }
+  if (news.at === lookedAt) return;
+  const [fx, fy, cx, cy] = lens, [pan, tilt] = news.look;
+  const before = faces, passed = lookedAt === null ? 0 : news.at - lookedAt;
+  lookedAt = news.at;
+  faces = news.boxes.map(([x, y, width, height, followed]) => {
+    const w = width * 640, h = height * 480;
+    const face = { w, h, followed, going: [0, 0], place: [
+      pan - Math.atan((x * 640 + w / 2 - cx) / fx) / DEGREE, tilt - Math.atan((y * 480 + h / 2 - cy) / fy) / DEGREE] };
+    const far = old => Math.hypot(...face.place.map((at, i) => at - old.place[i]));
+    const same = before.reduce((best, old) => !best || far(old) < far(best) ? old : best, null);
+    if (same && passed > 0 && far(same) < 1.5 * w / fx / DEGREE) { // Half and half, as the boxes shake a little.
+      face.going = face.place.map((at, i) => (same.going[i] + (at - same.place[i]) / passed) / 2);
+    }
+    return face;
+  });
+}
+function faceBoxes() { // Where to draw them now, in the picture's 640 by 480.
+  const now = performance.now();
+  if (!faces.length || !guide || !pictureFrom || !painted || document.body.classList.contains("stale")) return [];
+  if (now - facesAt > NEWS || now - pictureAt > 2000) return [];
+  const [fx, fy, cx, cy] = guide.lens, [pan, tilt, taken] = pictureFrom;
+  const later = clamp(taken - lookedAt, AHEAD);
+  return faces.map(({ w, h, followed, going, place }) => {
+    const [across, down] = [pan, tilt].map((from, i) => clamp(from - place[i] - going[i] * later, 80) * DEGREE);
+    return { x: cx + fx * Math.tan(across) - w / 2, y: cy + fy * Math.tan(down) - h / 2, w, h, followed };
+  }).filter(({ x, y, w, h }) => x + w / 2 > 0 && x + w / 2 < 640 && y + h / 2 > 0 && y + h / 2 < 480);
+}
+function drawFaces(c) {
+  for (const { x, y, w, h, followed } of faceBoxes()) {
+    const line = (colour, width) => {
+      c.strokeStyle = "#17181c99"; c.lineWidth = width + 2.5; c.stroke();
+      c.strokeStyle = colour; c.lineWidth = width; c.stroke();
+    };
+    const round = Math.min(w, h) * 0.2;
+    c.beginPath();
+    c.moveTo(x + round, y);
+    for (const [a, b] of [[[x + w, y], [x + w, y + h]], [[x + w, y + h], [x, y + h]], [[x, y + h], [x, y]], [[x, y], [x + w, y]]]) {
+      c.arcTo(...a, ...b, round);
+    }
+    c.closePath();
+    line("#fff", 2.5);
+    if (!followed) continue;
+    // Thick marks just outside the corners show whom the camera is following.
+    const gap = 8, long = Math.max(10, Math.min(w, h) * 0.3);
+    c.beginPath();
+    for (const [px, py, right, down] of [[x - gap, y - gap, 1, 1], [x + w + gap, y - gap, -1, 1],
+      [x + w + gap, y + h + gap, -1, -1], [x - gap, y + h + gap, 1, -1]]) {
+      c.moveTo(px, py + down * long); c.lineTo(px, py); c.lineTo(px + right * long, py);
+    }
+    line("#6cc8ff", 6);
+  }
+}
+
 function drawLines() {
   const canvas = $("lines"), c = canvas.getContext("2d");
   c.setTransform(1, 0, 0, 1, 0, 0);
   c.clearRect(0, 0, canvas.width, canvas.height);
-  if (!guide || !linesOn && distance === null) return;
   c.scale(canvas.width / 640, canvas.height / 480);
   c.lineCap = c.lineJoin = "round";
+  drawFaces(c); // Whatever the Lines button says.
+  if (!guide || !linesOn && distance === null) return;
   const half = guide.width / 2;
   const stroke = (points, colour, width) => {
     c.beginPath();
@@ -1359,6 +1427,7 @@ async function watch() {
           picture.width = image.width; picture.height = image.height;
         }
         paint.drawImage(image, 0, 0);
+        pictureFrom = reply.headers.get("X-Look").split(",").map(Number);
         painted = true;
       } finally { URL.revokeObjectURL(url); }
       shown = +reply.headers.get("X-Frame");
@@ -1442,7 +1511,7 @@ async function follow() {
   let misses = 0, speedTimer;
   for (;;) {
     if (document.hidden || locked) { await sleep(300); continue; }
-    const used = inUse();
+    const used = inUse(), asked = performance.now();
     touched = false;
     try {
       const reply = await request(`/state?trail_id=${trailId}&from=${trail.length}&objects=${objectsId}${used ? "&touched=1" : ""}`, {}, 2000);
@@ -1465,6 +1534,7 @@ async function follow() {
       notice("offline", turnedOff && "The robot is turning off…");
       showBattery(state.battery, problems.battery);
       showDistance(state.distance);
+      showFaces(state.faces, asked, state.guide.lens);
       canSee = Boolean(state.distance_seen && !problems.distance);
       if (performance.now() - stopTouched > 1500) autoStopOn = state.auto_stop;
       showAutoStop();

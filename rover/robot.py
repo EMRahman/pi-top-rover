@@ -89,6 +89,7 @@ EYES_WAKING = 20.0
 
 TICK = 0.05
 STOPPED = (0.0, 0.0)
+STRAIGHT = (0.0, 0.0)  # Straight ahead, for the camera.
 MAX_TRAIL = 4000
 
 # Things the distance sensor has seen, kept on the map as squares of this size.
@@ -97,6 +98,10 @@ OBJECT_RANGE = 1.5  # Further away than this, where it is would be a guess.
 OBJECT_SIGHTINGS = 3  # Ignore anything seen fewer times than this.
 MAX_OBJECTS = 400
 SENSOR_AHEAD = 0.10  # metres from the wheels to the sensor
+# Seconds from the camera seeing something to its picture arriving. This is a guess. If the
+# outlines round faces run ahead of the picture when the camera turns, make it bigger.
+CAMERA_LATE = 0.15
+SWINGS_KEPT = 50  # How many turns of the camera to remember. A fast swipe makes many in that time.
 CAMERA_STALE_AFTER = 3.0
 CAMERA_RETRY = 5.0
 CAMERA_OFF_TIMEOUT = 2.0  # How long to wait, when going to sleep, for the camera to go off.
@@ -226,6 +231,8 @@ class Rover:
         self._hands_off_until = 0.0
         self._slack = False  # The tilt joint needs a nod once following ends.
         self._pointing = False  # The mount may be turning right now, so sleep() must wait.
+        # When the mount set off, from where, and to where: the last few times, newest last.
+        self._swings = ((-math.inf, STRAIGHT, STRAIGHT),)
 
         self._wheels = None
         self._wheel_speed = WheelSpeed()
@@ -243,6 +250,7 @@ class Rover:
         self._counted = None  # What the counters said last time.
         self._missed_turn = 0.0  # Turning, in radians, that the counters got wrong and the map still needs.
         self._pose = (0.0, 0.0, 0.0)  # metres forward, metres left, radians left
+        self._turned = 0.0  # The same radians left, but resetting the map leaves this alone.
         self._trail = [(0.0, 0.0)]
         self._trail_id = int(time.time())  # Not one that a page knows from before a restart.
         self._objects = {}  # Square on the map: [metres forward, metres left, sightings]
@@ -341,6 +349,23 @@ class Rover:
             pan, tilt = self._wanted_look
         return (pan - math.degrees(math.atan((across * LENS_SIZE[0] - middle_x) / fx)),
                 tilt - math.degrees(math.atan((down * LENS_SIZE[1] - middle_y) / fy)))
+
+    def pointing(self):
+        """Which way the camera points in a picture that has just come, in degrees left and up.
+
+        Left also counts how far the whole robot has turned. So the difference between two
+        of these is how far things have moved across the picture in between.
+        """
+        pan, tilt = self._swung_to(time.monotonic() - getattr(self.camera, "late", 0.0))
+        return pan + math.degrees(self._turned), tilt
+
+    def _swung_to(self, when):
+        """Where the mount had got to. It can't say, so this goes by how fast it turns."""
+        # Pictures come late, so that may have been before it last set off.
+        swings = self._swings
+        began, start, end = next((swing for swing in reversed(swings) if swing[0] <= when), swings[0])
+        most = max(0.0, when - began) * SERVO_SPEED * SERVO_SCALE
+        return tuple(a + clamp(b - a, most) for a, b in zip(start, end))
 
     def turn_towards(self, pan, tilt):
         """Turn the camera some of the way to a face. A person's own choice comes first."""
@@ -678,6 +703,7 @@ class Rover:
                 "guide": dict(self._guide, lens=self._lens, turn=self._turn_radius()),
                 "greeting": bool(self.greeter and self.greeter.watching),
                 "following": bool(self.greeter and self.greeter.following),
+                "faces": self.greeter.outlines() if self.greeter and not self._asleep else None,
                 "face_warning": self.greeter.warning if self.greeter else None,
                 "waking": bool(self.camera and self.camera.waking),
                 "problems": problems,
@@ -844,6 +870,9 @@ class Rover:
             low, high = servo.angle_range
             servo.target_speed = SERVO_SPEED
             servo.target_angle = max(low, min(high, angle / SERVO_SCALE))
+        now = time.monotonic()
+        # A new tuple each time, as other threads may be reading the old one.
+        self._swings = self._swings[1 - SWINGS_KEPT:] + ((now, self._swung_to(now), (pan, tilt)),)
 
     def _track(self):
         """Estimate where the robot is.
@@ -890,6 +919,7 @@ class Rover:
             x += moved * math.cos(heading + turned / 2)
             y += moved * math.sin(heading + turned / 2)
             self._pose = (x, y, heading + turned)
+            self._turned += turned
             if math.hypot(x - self._trail[-1][0], y - self._trail[-1][1]) > 0.03:
                 self._trail.append((round(x, 3), round(y, 3)))
                 if len(self._trail) > MAX_TRAIL:
@@ -998,6 +1028,7 @@ class CameraFeed:
     """
 
     content_type = "image/jpeg"
+    late = CAMERA_LATE
 
     def __init__(self, open_camera, idle=CAMERA_IDLE):
         self._open = open_camera  # Given where to put pictures; returns how to close it.

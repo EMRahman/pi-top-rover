@@ -20,6 +20,7 @@ import math
 import signal
 import socket
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -123,10 +124,12 @@ class Handler(BaseHTTPRequestHandler):
         elif url.path == "/frame":
             camera = self.rover.camera
             picture = camera.frame(whole("after")) if camera else None
+            # Which way the camera pointed, and when: the page needs them to put outlines round faces.
+            look = "{:.2f},{:.2f},{:.3f}".format(*self.rover.pointing(), time.monotonic())
             if picture is None:
                 self.reply(204, b"", None)
             else:
-                self.reply(200, picture[1], camera.content_type, {"X-Frame": str(picture[0])})
+                self.reply(200, picture[1], camera.content_type, {"X-Frame": str(picture[0]), "X-Look": look})
         elif url.path == "/faces":
             greeter = self.rover.greeter
             if not greeter:

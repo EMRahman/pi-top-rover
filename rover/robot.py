@@ -63,6 +63,7 @@ FOLLOW_NEAR = 4  # degrees; a face this near the middle is near enough
 HANDS_OFF = 4.0  # Seconds to leave the camera alone after a person has turned it.
 
 TURN_SCALE = 0.7  # Below 1 makes turning gentler than driving.
+SLOW = 0.2  # The page's Slow, as a part of full speed. Self-driving is never faster.
 
 # The tablet repeats its drive command while a finger is down. If nothing
 # arrives for this long (Wi-Fi dropped, browser closed), the motors stop.
@@ -194,6 +195,7 @@ class Rover:
         self._guide = self._load_guide()
         self.simulated = simulated
         self.power_off = None  # What turns the Pi off, if anything can.
+        self.self_driving = None  # Drives the robot with nobody steering, if anything can: see selfdrive.py.
         self._problems = dict(problems or {})
 
         self._lock = threading.Lock()
@@ -216,7 +218,7 @@ class Rover:
         self._wanted_drive = STOPPED
         self._drive_deadline = 0.0
         self._pages = {}  # What each open page last sent: see drive().
-        self.auto_stop = True
+        self._auto_stop = True
         self._used_at = None  # When a page last asked how things are.
         self._saying = None  # The newest words, whether a greeting, and when.
         self._pin_shown = ("", 0.0)  # The PIN, and until when the little screen shows it.
@@ -268,6 +270,7 @@ class Rover:
         with self._lock:
             if not self._closing:
                 self._closing = True
+                self._end_self_driving("The program is ending")
                 self._wanted_drive = STOPPED
                 self._must_stop = self._drive is not None
                 if self._thread.ident is None:
@@ -284,9 +287,13 @@ class Rover:
         press goes up by one each time a finger or key goes down. Once a press has
         timed out, a "go" from it is ignored, however late it arrives: only a new
         press sets the robot off again. A stop is always obeyed.
+
+        This is for a person, who always wins: any of these, even one that is ignored, ends self-driving.
         """
         wanted = (clamp(y, 1) * speed, -clamp(x, 1) * speed * TURN_SCALE)
         with self._lock:
+            if self._drives_itself():
+                self._end_self_driving("Somebody used the driving controls")
             if client not in self._pages and len(self._pages) >= 50:
                 self._pages.pop(next(iter(self._pages)))
             page = self._pages.setdefault(client, {"seq": -1, "press": -1, "until": 0.0})
@@ -318,6 +325,59 @@ class Rover:
         with self._lock:
             return self._is_over(client, press)
 
+    # --- Self-driving: selfdrive.py decides when, and these do it --------------
+
+    def _drives_itself(self, number=None):
+        return self.self_driving is not None and self.self_driving.is_going(number)
+
+    def _end_self_driving(self, why):
+        """Under the lock."""
+        if self.self_driving is not None:
+            self.self_driving.end(why)
+
+    def refuse_while_driving_itself(self):
+        with self._lock:
+            if self._drives_itself():
+                raise BusyError("The robot is driving itself. Press Stop first.")
+
+    @property
+    def auto_stop(self):
+        return self._auto_stop
+
+    @auto_stop.setter
+    def auto_stop(self, on):
+        with self._lock:
+            self._auto_stop = on
+            if not on and self._drives_itself():
+                self._end_self_driving("Auto-stop was switched off")
+
+    def drive_itself(self, number, forward, turn, since):
+        """Drive for self-driving, as drive() does for a person. False if it may not.
+
+        It never goes backwards, as the sensor only looks ahead, and never faster than Slow. It
+        lasts until DRIVE_TIMEOUT after `since`, which is when the picture came that this is based
+        on. So without new pictures, or if looking hangs, the wheels stop.
+        """
+        with self._lock:
+            if (not self._drives_itself(number) or not self._auto_stop or self._turning_off or self._must_stop
+                    or self._closing or self._asleep or self._is_waking()):
+                return False
+            self._wanted_drive = (max(0.0, min(SLOW, forward)), clamp(turn, SLOW * TURN_SCALE))
+            self._drive_deadline = since + DRIVE_TIMEOUT
+        self._wake.set()
+        return True
+
+    def look_along(self, number, pan):
+        """Turn the camera for self-driving, level. A person's own choice comes first."""
+        with self._lock:
+            if not self._drives_itself(number) or not self._may_point():
+                return
+            self._wanted_look = (clamp(pan, PAN_LIMIT), 0.0)
+            self._following = False
+        self._wake.set()
+
+    # ------------------------------------------------------------------------
+
     def look(self, pan, tilt):
         """Point the camera, for a person: pan is degrees left, tilt is degrees up."""
         with self._lock:
@@ -335,6 +395,9 @@ class Rover:
             return self._may_follow()
 
     def _may_follow(self):
+        return self._may_point() and not self._drives_itself()
+
+    def _may_point(self):
         return (self._pan_tilt is not None and "pan_tilt" not in self._problems and not self._asleep
                 and time.monotonic() >= self._hands_off_until)
 
@@ -482,7 +545,7 @@ class Rover:
                 self._waking_until = 0.0
                 self._asleep = True
                 self._sleeps += 1
-                self._end_presses()
+                self._end_presses("The robot went to sleep")
             try:
                 self._wait_until(self._wheels_stopped,
                                  "I can't tell if the wheels have stopped. The robot is staying awake.")
@@ -571,7 +634,7 @@ class Rover:
             if self._turning_off or self._closing:
                 raise BusyError("The robot is already turning off")
             self._turning_off = True
-            self._end_presses()
+            self._end_presses("The robot is turning off")
         try:
             self._wait_until(self._wheels_stopped, "I can't tell if the wheels have stopped. The robot is staying on.")
             self.power_off()
@@ -594,8 +657,9 @@ class Rover:
     def _wheels_stopped(self):
         return self._drive is None or (self._applied_drive == STOPPED and not self._must_stop)
 
-    def _end_presses(self):
-        """Under the lock, finish every held press and insist on a stop."""
+    def _end_presses(self, why):
+        """Under the lock, finish every held press and any self-driving, and insist on a stop."""
+        self._end_self_driving(why)
         self._wanted_drive = STOPPED
         self._must_stop = not self._wheels_stopped()
         for page in self._pages.values():
@@ -703,6 +767,7 @@ class Rover:
                 "guide": dict(self._guide, lens=self._lens, turn=self._turn_radius()),
                 "greeting": bool(self.greeter and self.greeter.watching),
                 "following": bool(self.greeter and self.greeter.following),
+                "self_driving": self.self_driving.news() if self.self_driving else None,
                 "faces": self.greeter.outlines() if self.greeter and not self._asleep else None,
                 "face_warning": self.greeter.warning if self.greeter else None,
                 "waking": bool(self.camera and self.camera.waking),
@@ -771,6 +836,9 @@ class Rover:
         return (self._pan_tilt if name == "pan_tilt" else self._drive) is not None
 
     def _apply_drive(self):
+        with self._lock:
+            if self.self_driving is not None:
+                self.self_driving.check()  # This may end it, and then the wheels stop below.
         if self._drive is None:
             return
         with self._lock:
@@ -796,7 +864,7 @@ class Rover:
             with self._lock:
                 if wanted != STOPPED:
                     self._move_failed = True
-                self._end_presses()
+                self._end_presses("The wheels had a problem")
             raise
         with self._stopped:
             self._applied_drive = wanted
@@ -816,13 +884,17 @@ class Rover:
             self._blocked = False
             return wanted
         distance = self.distance.level
-        limit = AUTO_STOP_AT + forward * self._drive.max_motor_speed * REACTION_TIME
+        limit = self.auto_stops_at(forward)
         if distance is not None:
             # Once stopped, need a bit more room, or it would start and stop.
             self._blocked = distance < limit + (0.05 if self._blocked else 0)
         # With no reading, stay as we were: something touching the sensor can
         # make it go quiet. Letting go of the stick clears this.
         return (0.0, turn) if self._blocked else wanted
+
+    def auto_stops_at(self, forward):
+        """How near something may be, in metres, when driving forward at this part of full speed."""
+        return AUTO_STOP_AT + forward * (self._drive.max_motor_speed if self._drive else 0) * REACTION_TIME
 
     def _apply_look(self):
         if self._pan_tilt is None:
@@ -1126,14 +1198,25 @@ class CameraFeed:
             self._ready.wait_for(lambda: self._image is not None or self.problem or self._resting, timeout)
             return self._image
 
-    def frame(self, after, timeout=1.0):
-        """Wait for a picture other than number `after`; None if none comes."""
+    def picture(self, after, timeout=1.0):
+        """Wait for a picture other than number `after`: its number, the picture, and when it came.
+
+        None if none comes.
+        """
         with self._ready:
             self._want()
             self._ready.wait_for(lambda: self._resting or self._image is not None and self._number != after, timeout)
             if self._image is None or self._number == after:
                 return None
-            number, image = self._number, self._image
+            return self._number, self._image, self._time
+
+    def frame(self, after, timeout=1.0):
+        """The same as a JPEG: its number and the JPEG, or None."""
+        newest = self.picture(after, timeout)
+        if newest is None:
+            return None
+        number, image, _ = newest
+        with self._ready:
             if self._jpeg[0] == number:
                 return self._jpeg
         buffer = io.BytesIO()
@@ -1210,6 +1293,7 @@ class Gauge:
         self.seen = False
         self.problem = None
         self.answered = False  # It has been read, or has failed, since it last began.
+        self.read_at = -math.inf  # When that last happened. A part that hangs is never read again.
         self._off = False
         self._over = threading.Event()  # Set when this turn at reading has ended.
         self._begin(self._over, every)
@@ -1285,6 +1369,7 @@ class Gauge:
             self.seen = self.seen or level is not None
             self.level = level
             self.answered = True
+            self.read_at = time.monotonic()
 
 
 def read_battery():
@@ -1423,6 +1508,12 @@ def connect():
         camera.on_frame = store
         return lambda: camera.__exit__(None, None, None)  # It has no close().
 
+    def build_self_driving():
+        from .balls import BallChase, BallFinder
+        from .selfdrive import SelfDriving
+        finder = BallFinder()
+        return SelfDriving(rover, lambda colour: BallChase(colour, finder))
+
     rover = Rover(
         drive=attempt("drive", build_drive),
         pan_tilt=attempt("pan_tilt", build_pan_tilt),
@@ -1434,6 +1525,7 @@ def connect():
         problems=problems,
     )
     rover.greeter = attempt("faces", lambda: Greeter(rover.camera.latest, rover.greet, mount=rover))
+    rover.self_driving = attempt("self-driving", build_self_driving)
     with rover._lock:
         rover._problems.update(problems)
     rover.screen = Face(rover.expression)

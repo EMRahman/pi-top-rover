@@ -157,7 +157,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if self.refused(self.path):
             return
-        if self.path != "/pin":  # Anyone can send that one.
+        # Anyone can send /pin. The other two are sent by the page itself, not by somebody using it.
+        if self.path not in ("/pin", "/self-drive/choose", "/self-drive/still-here"):
             self.rover.touched()
 
         answer, headers = {"ok": True}, None
@@ -209,6 +210,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.rover.wake(number(data, "sleep", 1e12))
             elif self.path == "/reset-map":
                 self.rover.reset_map()
+            elif self.path.startswith("/self-drive/"):
+                answer = self.self_drive(data)
+                if answer is None:
+                    return self.reply_json(404, {"error": "Not found"})
             elif self.path.startswith("/faces"):
                 answer = self.change_faces(data)
                 if answer is None:
@@ -225,6 +230,22 @@ class Handler(BaseHTTPRequestHandler):
             logging.exception("Request to %s failed", self.path)
             return self.reply_json(500, {"error": "That went wrong. The Pi's terminal has the details."})
         self.reply_json(200, answer, headers)
+
+    def self_drive(self, data):
+        self_driving = self.rover.self_driving
+        if self_driving is None:
+            raise BusyError("Self-driving couldn't start.")
+        if self.path == "/self-drive/choose":
+            return {"number": self_driving.choose(words(data, "what", 40))}
+        if self.path == "/self-drive/still-here":
+            return {"over": not self_driving.still_here(number(data, "number", 1e12))}
+        if self.path == "/self-drive/go":
+            self_driving.go(number(data, "number", 1e12))
+            return {"ok": True}
+        if self.path == "/self-drive/stop":
+            self_driving.stop()
+            return {"ok": True}
+        return None
 
     def change_faces(self, data):
         greeter = self.rover.greeter
@@ -249,6 +270,8 @@ class Handler(BaseHTTPRequestHandler):
             greeter.watch(data.get("on") is True)
             return {"ok": True}
         if self.path == "/faces/follow":
+            if data.get("on") is True:
+                self.rover.refuse_while_driving_itself()  # Both turn the camera.
             greeter.follow(data.get("on") is True)
             return {"ok": True}
         return None

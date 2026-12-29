@@ -118,10 +118,16 @@ a, button, input, label { touch-action: manipulation; } /* No double-tap zoom. *
 .tools { position: absolute; top: 8px; left: 8px; right: 8px; display: flex; justify-content: center; gap: 8px; pointer-events: none; }
 .tools button { pointer-events: auto; padding: 0 12px; background: #17181cd9; color: var(--paper); white-space: normal; line-height: 1.1; }
 @media (max-width: 700px) { /* On a phone their words take two lines. */
-  .tools { gap: 6px; }
-  .tools button { padding: 0 9px; font-size: 14px; }
+  .tools { left: 4px; right: 4px; gap: 4px; }
+  .tools button { padding: 0 7px; font-size: 13px; }
   .tools .toggle::before { margin-right: 4px; }
+  #faces { flex: none; } /* One word can't take two lines. */
 }
+@media (max-width: 360px), (max-width: 640px) and (orientation: landscape) {
+  .tools button { padding: 0 5px; font-size: 12px; }
+  .tools .toggle::before { width: 8px; height: 8px; margin-right: 3px; }
+}
+@media (max-width: 640px) and (orientation: landscape) { .tools button { padding: 0 3px; } }
 .tools button:disabled { opacity: .6; }
 @media not all and (any-pointer: fine) { #openKeys { display: none; } } /* Only for touching: no keyboard. */
 #greet[aria-pressed=true], #followFace[aria-pressed=true] { background: var(--paper); color: var(--ink); }
@@ -132,6 +138,55 @@ a, button, input, label { touch-action: manipulation; } /* No double-tap zoom. *
 }
 .drive-left #shoot { right: auto; left: 10px; }
 #shoot svg { display: block; fill: var(--paper); }
+
+/* Self-driving. It is short, so that the floor, where the ball is, can still be seen below it. While
+   the robot drives itself, only the big Stop button and what it is doing are left, on top of everything. */
+#selfDrive {
+  position: absolute; top: 0; left: 0; right: 0; padding: 6px 10px 8px; background: var(--shell);
+  display: flex; flex-wrap: wrap; align-items: flex-end; gap: 4px 6px;
+}
+#selfDrive[hidden], #selfDrive [hidden] { display: none; }
+#selfDrive fieldset { flex: 1 1 0; display: flex; gap: 6px; padding: 0; border: 0; }
+#selfDrive legend { padding: 0; height: 26px; font-size: 14px; line-height: 22px; }
+#selfDrive label { position: relative; flex: 1; }
+#selfDrive input { position: absolute; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+#selfDrive label span { display: flex; align-items: center; justify-content: center; height: 40px; padding: 0 8px; border-radius: 20px; background: var(--raised); font-size: 15px; }
+#selfDrive label span::before { content: ""; flex: none; width: 12px; height: 12px; margin-right: 7px; border-radius: 50%; background: var(--ball); box-shadow: 0 0 0 2px var(--paper); }
+#selfDrive input:checked + span { background: var(--paper); color: var(--ink); }
+#selfDrive input:checked + span::before { box-shadow: 0 0 0 2px var(--ink); }
+#selfDrive input:focus-visible + span { outline: 3px solid #ffc62e; outline-offset: 1px; }
+#selfDrive .pill { height: 40px; }
+#go { flex: none; padding: 0 16px; background: #4ade80; }
+#selfDone { position: absolute; top: 0; right: 0; padding: 0 12px; background: none; color: var(--paper); font-size: 14px; } /* Beside "Chase a ball", and all above Go. */
+#selfDrive #selfDone { height: 32px; }
+#selfDrive p { flex: 1 0 100%; font-size: 14px; line-height: 1.25; }
+#selfDrive #selfCare { font-size: 12px; font-weight: 500; color: var(--soft); }
+#selfDrive #stop { flex: 1 0 100%; height: 64px; border-radius: 20px; background: #ff5a4d; font-size: 28px; }
+#selfDrive.going { z-index: 2; }
+#selfDrive.going p { text-align: center; font-size: 16px; }
+@media (min-width: 700px) and (min-height: 600px) {
+  #selfDrive { padding: 12px 16px 14px; gap: 8px; }
+  #selfDrive legend { height: 32px; font-size: 18px; line-height: 26px; }
+  #selfDrive label span, #selfDrive .pill { height: 48px; font-size: 18px; }
+  #selfDrive p { font-size: 17px; }
+  #selfDrive #selfCare { font-size: 14px; }
+  #go { padding: 0 36px; }
+  #selfDrive #selfDone { height: 44px; padding: 0 16px; font-size: 16px; }
+}
+@media (max-height: 600px) and (max-width: 640px) {
+  #selfDrive { padding: 4px 8px; gap: 2px 5px; }
+  #selfDrive legend { height: 24px; font-size: 13px; }
+  #selfDrive #selfDone { height: 28px; }
+  #selfDrive fieldset { gap: 5px; }
+  #selfDrive label span { height: 34px; padding: 0 4px; font-size: 13px; }
+  #selfDrive label span::before { width: 9px; height: 9px; margin-right: 5px; }
+  #selfDrive .pill { height: 34px; }
+  #go { padding: 0 10px; }
+  #selfDrive p { font-size: 13px; }
+  #selfDrive #selfCare { font-size: 11px; }
+  #selfDrive #stop { height: 52px; }
+}
+.with-panel #distance { top: auto; left: auto; bottom: 30px; right: 10px; transform: none; padding: 1px 10px; font-size: 16px; }
 
 #panel, #keys, #lock, #photo, #power, #asleep {
   position: fixed; top: 0; right: 0; bottom: 0; left: 0; z-index: 1; overflow-y: auto; touch-action: pan-y;
@@ -375,8 +430,22 @@ try { if (localStorage.getItem("driving") === "left") document.documentElement.c
     <button class="pill toggle" id="greet" type="button" aria-pressed="false">Auto greet</button>
     <button class="pill toggle" id="followFace" type="button" aria-pressed="false">Follow face</button>
     <button class="pill" id="faces" type="button">Faces</button>
+    <button class="pill" id="openSelfDrive" type="button">Self-driving</button>
     <button class="pill" id="openKeys" type="button">Keys</button>
   </div>
+  <section id="selfDrive" aria-label="Self-driving" hidden>
+    <fieldset id="balls">
+      <legend>Chase a ball</legend>
+      <label style="--ball: #ec5f77"><input type="radio" name="ball" value="pink" autocomplete="off"><span>Pink</span></label>
+      <label style="--ball: #2450b8"><input type="radio" name="ball" value="blue" autocomplete="off"><span>Blue</span></label>
+      <label style="--ball: #22b25f"><input type="radio" name="ball" value="green" autocomplete="off"><span>Green</span></label>
+    </fieldset>
+    <button class="pill" id="go" type="button">Go</button>
+    <button class="pill" id="selfDone" type="button">Close</button>
+    <button class="pill" id="stop" type="button" hidden>Stop</button>
+    <p id="selfSays" role="status"></p>
+    <p id="selfCare">Use it on the floor, away from stairs, and stay close. The sensor can't see stairs going down.</p>
+  </section>
   <button id="shoot" type="button" aria-label="Take a photo">
     <svg viewBox="0 0 24 24"><path d="M9 4 7.4 6H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-3.4L15 4zm3 4.5a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zm0 2a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/></svg>
   </button>
@@ -531,7 +600,8 @@ function request(path, options = {}, ms = 4000) {
 function post(path, data, ms) {
   // keepalive lets a "stop" get through while the page is closing. Browsers
   // refuse it for anything over 64 KB, so photos must not use it.
-  return request(path, { method: "POST", keepalive: path === "/drive", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }, ms);
+  const keepalive = path === "/drive" || path === "/self-drive/stop";
+  return request(path, { method: "POST", keepalive, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) }, ms);
 }
 
 /* ---- The PIN: asked for whenever the robot doesn't know this device ---- */
@@ -669,7 +739,7 @@ function showSleep(how, number) {
   if (how === "asleep") { // An old picture must never look like a live one.
     picture.getContext("2d").clearRect(0, 0, picture.width, picture.height);
     painted = false;
-    faces = [];
+    faces.clear(); ball.clear();
   }
   $("asleepTitle").textContent = how === "waking" ? "Waking up…" : "The robot is asleep";
   $("wake").hidden = how === "waking";
@@ -797,6 +867,7 @@ async function sendStop() {
   }
 }
 function drive(to) {
+  if (robotDrives()) stopSelfDriving(); // A person always wins. The robot sees to that as well.
   if (!going) pressedAt = performance.now();
   if (!going || nudge) { press++; notice("press", ""); }
   clearTimeout(nudge); nudge = 0;
@@ -968,9 +1039,17 @@ addEventListener("pointerdown", () => { pointed = true; }, true);
 
 let spaceStopped = false; // This press of Space stopped the robot, so it must not press a button too.
 addEventListener("keydown", event => {
-  if (event.key === "Escape") return letGo();
+  if (event.key === "Escape") {
+    // Somebody may have pressed Go a moment ago, on any page, so end the choosing too.
+    if (robotDrives() || selfNews.number !== null) stopSelfDriving();
+    return letGo();
+  }
   if (event.key === " " && event.target.type !== "text") {
-    if (going || turning || held.size) { letGo(); spaceStopped = true; }
+    if (going || turning || held.size || robotDrives()) {
+      if (robotDrives()) stopSelfDriving();
+      letGo();
+      spaceStopped = true;
+    }
     else if (!event.repeat) spaceStopped = false;
     if (spaceStopped) event.preventDefault();
     return;
@@ -1008,8 +1087,9 @@ addEventListener("keyup", event => {
 });
 addEventListener("focusin", event => { if (held.size && isBox(event.target)) letGo(); });
 
-/* Stop everything now. Whatever is held down must be let go and pressed again. */
+/* Stop everything now. Whatever is held down must be let go and pressed again, and so must Go. */
 function letGo() {
+  if (chasing) stopSelfDriving();
   held.clear(); turning = null;
   drivePad.drop(); lookPad.drop();
   halt(true);
@@ -1082,53 +1162,66 @@ function along(travelled, left) {
   return [(curve - left) * Math.sin(turned) - AXLE, curve - (curve - left) * Math.cos(turned)];
 }
 
-/* ---- Outlines round the faces the robot sees ----
+/* ---- Outlines round what the robot sees: faces, and the ball it was asked to find ----
    A box comes from the picture the robot looked at, and the picture showing now was taken a
-   little later. So work out which way each face was, and put it where that is in this one,
-   going by how far the camera has turned in between. Someone walking has moved too, so carry
-   on the way they were going since the look before. */
+   little later. So work out which way each thing was, and put it where that is in this one,
+   going by how far the camera has turned in between. Something moving has moved too, so carry
+   on the way it was going since the look before. */
 const NEWS = 1000; // Without news from the robot for this long (ms), show no outlines.
-const AHEAD = 0.6; // The most seconds to carry on for. They may have stopped.
+const AHEAD = 0.6; // The most seconds to carry on for. It may have stopped.
 const DEGREE = Math.PI / 180;
-let faces = [], facesAt = 0, lookedAt = null; // Asked for when, by the page's clock, and seen when, by the robot's.
 let pictureFrom = null; // For the picture showing now: degrees left, degrees up, and when by the robot's clock.
-function showFaces(news, asked, lens) {
-  facesAt = asked;
-  if (!news) { faces = []; lookedAt = null; return; }
-  if (news.at === lookedAt) return;
-  const [fx, fy, cx, cy] = lens, [pan, tilt] = news.look;
-  const before = faces, passed = lookedAt === null ? 0 : news.at - lookedAt;
-  lookedAt = news.at;
-  faces = news.boxes.map(([x, y, width, height, followed]) => {
-    const w = width * 640, h = height * 480;
-    const face = { w, h, followed, going: [0, 0], place: [
-      pan - Math.atan((x * 640 + w / 2 - cx) / fx) / DEGREE, tilt - Math.atan((y * 480 + h / 2 - cy) / fy) / DEGREE] };
-    const far = old => Math.hypot(...face.place.map((at, i) => at - old.place[i]));
-    const same = before.reduce((best, old) => !best || far(old) < far(best) ? old : best, null);
-    if (same && passed > 0 && far(same) < 1.5 * w / fx / DEGREE) { // Half and half, as the boxes shake a little.
-      face.going = face.place.map((at, i) => (same.going[i] + (at - same.place[i]) / passed) / 2);
-    }
-    return face;
+function outlines() {
+  let things = [], heardAt = 0, lookedAt = null; // Asked for when, by the page's clock, and seen when, by the robot's.
+  return {
+    clear() { things = []; },
+    hear(news, asked, lens) {
+      heardAt = asked;
+      if (!news) { things = []; lookedAt = null; return; }
+      if (news.at === lookedAt) return;
+      const [fx, fy, cx, cy] = lens, [pan, tilt] = news.look;
+      const before = things, passed = lookedAt === null ? 0 : news.at - lookedAt;
+      lookedAt = news.at;
+      things = news.boxes.map(([x, y, width, height, followed]) => {
+        const w = width * 640, h = height * 480;
+        const thing = { w, h, followed, going: [0, 0], place: [
+          pan - Math.atan((x * 640 + w / 2 - cx) / fx) / DEGREE, tilt - Math.atan((y * 480 + h / 2 - cy) / fy) / DEGREE] };
+        const far = old => Math.hypot(...thing.place.map((at, i) => at - old.place[i]));
+        const same = before.reduce((best, old) => !best || far(old) < far(best) ? old : best, null);
+        if (same && passed > 0 && far(same) < 1.5 * w / fx / DEGREE) { // Half and half, as the boxes shake a little.
+          thing.going = thing.place.map((at, i) => (same.going[i] + (at - same.place[i]) / passed) / 2);
+        }
+        return thing;
+      });
+    },
+    boxes() { // Where to draw them now, in the picture's 640 by 480.
+      const now = performance.now();
+      if (!things.length || !guide || !pictureFrom || !painted || document.body.classList.contains("stale")) return [];
+      if (now - heardAt > NEWS || now - pictureAt > 2000) return [];
+      const [fx, fy, cx, cy] = guide.lens, [pan, tilt, taken] = pictureFrom;
+      const later = clamp(taken - lookedAt, AHEAD);
+      return things.map(({ w, h, followed, going, place }) => {
+        const [across, down] = [pan, tilt].map((from, i) => clamp(from - place[i] - going[i] * later, 80) * DEGREE);
+        return { x: cx + fx * Math.tan(across) - w / 2, y: cy + fy * Math.tan(down) - h / 2, w, h, followed };
+      }).filter(({ x, y, w, h }) => x + w / 2 > 0 && x + w / 2 < 640 && y + h / 2 > 0 && y + h / 2 < 480);
+    },
+  };
+}
+const faces = outlines(), ball = outlines();
+function faceBoxes() { return faces.boxes(); }
+function ballBoxes() { // A little bigger than the ball, which can be tiny, so that it shows inside.
+  return ball.boxes().map(({ x, y, w, h, followed }) => {
+    const room = 5 + w * 0.15;
+    return { x: x - room, y: y - room, w: w + 2 * room, h: h + 2 * room, followed };
   });
 }
-function faceBoxes() { // Where to draw them now, in the picture's 640 by 480.
-  const now = performance.now();
-  if (!faces.length || !guide || !pictureFrom || !painted || document.body.classList.contains("stale")) return [];
-  if (now - facesAt > NEWS || now - pictureAt > 2000) return [];
-  const [fx, fy, cx, cy] = guide.lens, [pan, tilt, taken] = pictureFrom;
-  const later = clamp(taken - lookedAt, AHEAD);
-  return faces.map(({ w, h, followed, going, place }) => {
-    const [across, down] = [pan, tilt].map((from, i) => clamp(from - place[i] - going[i] * later, 80) * DEGREE);
-    return { x: cx + fx * Math.tan(across) - w / 2, y: cy + fy * Math.tan(down) - h / 2, w, h, followed };
-  }).filter(({ x, y, w, h }) => x + w / 2 > 0 && x + w / 2 < 640 && y + h / 2 > 0 && y + h / 2 < 480);
-}
-function drawFaces(c) {
-  for (const { x, y, w, h, followed } of faceBoxes()) {
+function drawOutlines(c, boxes, roundness) {
+  for (const { x, y, w, h, followed } of boxes) {
     const line = (colour, width) => {
       c.strokeStyle = "#17181c99"; c.lineWidth = width + 2.5; c.stroke();
       c.strokeStyle = colour; c.lineWidth = width; c.stroke();
     };
-    const round = Math.min(w, h) * 0.2;
+    const round = Math.min(w, h) * roundness;
     c.beginPath();
     c.moveTo(x + round, y);
     for (const [a, b] of [[[x + w, y], [x + w, y + h]], [[x + w, y + h], [x, y + h]], [[x, y + h], [x, y]], [[x, y], [x + w, y]]]) {
@@ -1137,7 +1230,7 @@ function drawFaces(c) {
     c.closePath();
     line("#fff", 2.5);
     if (!followed) continue;
-    // Thick marks just outside the corners show whom the camera is following.
+    // Thick marks just outside the corners show what the robot is following.
     const gap = 8, long = Math.max(10, Math.min(w, h) * 0.3);
     c.beginPath();
     for (const [px, py, right, down] of [[x - gap, y - gap, 1, 1], [x + w + gap, y - gap, -1, 1],
@@ -1154,7 +1247,8 @@ function drawLines() {
   c.clearRect(0, 0, canvas.width, canvas.height);
   c.scale(canvas.width / 640, canvas.height / 480);
   c.lineCap = c.lineJoin = "round";
-  drawFaces(c); // Whatever the Lines button says.
+  drawOutlines(c, faceBoxes(), 0.2); // Whatever the Lines button says.
+  drawOutlines(c, ballBoxes(), 0.5);
   if (!guide || !linesOn && distance === null) return;
   const half = guide.width / 2;
   const stroke = (points, colour, width) => {
@@ -1310,6 +1404,138 @@ $("followFace").addEventListener("click", async () => {
     flash(on ? "The camera will follow people it knows." : "Follow face is off.");
   } catch (error) { followTouched = -1e9; flash(error.message, "face"); }
 });
+
+/* ---- Self-driving ----
+   Choosing a ball gets a number from the robot, which then looks for that ball with its wheels
+   still. Go sends the number back, and works once. All the while, this page keeps telling the
+   robot that it is still here. If that stops, so does the robot, and only a new press of Go
+   sets it off again. Every page shows the Stop button, whoever pressed Go. */
+const NOBODY = { number: null, going: false, says: null, problem: null, warning: null, ended: null };
+let selfNews = NOBODY; // The newest from the robot,
+let selfAt = -1e9; // and how old it may be, by the page's clock: not from before the newest press here.
+let selfOpen = false, choice = null; // The panel, and the ball chosen in it.
+let myNumber = null, chasing = false; // The number for it, until it is over, and whether Go was pressed.
+let wentWith = null, stoppedAt = -1e9, choseAt = -1e9, selfError = "", telling = 0;
+function robotDrives() { return chasing || selfNews.going; }
+
+async function choose(what) {
+  choice = what;
+  myNumber = null;
+  choseAt = performance.now();
+  selfAt = Infinity;
+  const mine = choseAt;
+  let number = null, problem = "";
+  try { ({ number } = await send("/self-drive/choose", { what })); } catch (error) { problem = error.message; }
+  if (mine !== choseAt) return; // Something else was pressed meanwhile. The robot soon forgets this number.
+  selfAt = performance.now();
+  myNumber = number;
+  if (problem) selfError = problem;
+  showSelfDriving();
+}
+
+setInterval(async () => { // Still here. At most three at once, to leave room for a stop.
+  if (myNumber === null || document.hidden || telling > 2) return;
+  const number = myNumber;
+  telling++;
+  try {
+    const reply = await post("/self-drive/still-here", { number }, 1000);
+    if (reply.ok && (await reply.json()).over && myNumber === number) {
+      myNumber = null; chasing = false;
+      showSelfDriving();
+    }
+  } catch {}
+  telling--;
+}, 150);
+
+$("go").addEventListener("click", async () => {
+  if (performance.now() - stoppedAt < 1000) return; // A quick second tap on Stop must not land here.
+  if (myNumber === null) {
+    selfError = choice ? "Not ready yet. Try again in a moment." : "Choose a ball first.";
+    return showSelfDriving();
+  }
+  letGo();
+  const number = wentWith = myNumber;
+  chasing = true;
+  selfError = "";
+  selfAt = Infinity;
+  showSelfDriving();
+  $("stop").focus();
+  let problem = "";
+  try { await send("/self-drive/go", { number }, 1500); } catch (error) { problem = error.message; }
+  if (myNumber !== number) return; // It has been stopped since.
+  selfAt = performance.now();
+  if (problem) { // It may still arrive late, so make sure that its number is over.
+    stopSelfDriving();
+    selfError = problem;
+    showSelfDriving();
+  }
+});
+
+/* Stop it, whoever pressed Go. */
+async function stopSelfDriving() {
+  myNumber = null; chasing = false;
+  selfNews = { ...selfNews, number: null, going: false };
+  stoppedAt = choseAt = selfAt = performance.now();
+  showSelfDriving();
+  const before = wentWith;
+  for (let tries = 0; tries < 5 && wentWith === before; tries++) { // Until a new press of Go.
+    try { if ((await post("/self-drive/stop", {}, 500)).ok) return; } catch {}
+    await sleep(100);
+  }
+}
+// As soon as it is touched, and even while another finger is down. A keyboard only clicks.
+for (const type of ["pointerdown", "click"]) $("stop").addEventListener(type, () => { if (robotDrives()) stopSelfDriving(); });
+
+function hearSelfDriving(news, asked) {
+  if (asked < selfAt) return;
+  const was = robotDrives();
+  selfNews = news || NOBODY;
+  if (myNumber !== null && selfNews.number !== myNumber) myNumber = null;
+  chasing = chasing && myNumber !== null && selfNews.going;
+  if (was && !robotDrives() && !selfOpen && selfNews.ended) flash(`Self-driving stopped. ${selfNews.ended.why}.`);
+  // Look for the ball again, with the wheels still, unless somebody has chosen one on another page.
+  if (selfOpen && choice && myNumber === null && selfNews.number === null && sleeping === "awake"
+    && performance.now() - choseAt > 400) choose(choice);
+  showSelfDriving();
+}
+
+function showSelfDriving() {
+  const drives = robotDrives(), { number, says, problem, warning, ended } = selfNews;
+  $("selfDrive").hidden = !drives && !selfOpen;
+  $("selfDrive").classList.toggle("going", drives);
+  document.querySelector(".view").classList.toggle("with-panel", drives || selfOpen);
+  for (const id of ["balls", "go", "selfDone", "selfCare"]) $(id).hidden = drives;
+  $("stop").hidden = !drives;
+  let words;
+  if (drives) words = [selfNews.going && says || "Setting off…"];
+  else if (!choice) words = [selfError || "Choose a ball."];
+  else words = [
+    selfError || wentWith !== null && ended && ended.number === wentWith && `Stopped. ${ended.why}.`,
+    myNumber === null ? number !== null && "Somebody has chosen a ball on another page." : problem ? `Can't go yet. ${problem}.` : says,
+    myNumber !== null && !problem && warning && `${warning}.`,
+  ];
+  const text = words.filter(Boolean).join(" ") || "Looking…";
+  if ($("selfSays").textContent !== text) $("selfSays").textContent = text; // Read aloud only when it changes.
+}
+
+$("openSelfDrive").addEventListener("click", () => {
+  letGo();
+  $("adjust").hidden = true;
+  selfOpen = true;
+  selfError = "";
+  wentWith = null;
+  showSelfDriving();
+});
+function closeSelfDriving() {
+  if (myNumber !== null) stopSelfDriving();
+  selfOpen = false;
+  choice = null;
+  for (const button of document.querySelectorAll("[name=ball]")) button.checked = false;
+  showSelfDriving();
+}
+$("selfDone").addEventListener("click", closeSelfDriving);
+$("openAdjust").addEventListener("click", closeSelfDriving); // They are in the same place.
+$("balls").addEventListener("change", event => { selfError = ""; wentWith = null; choose(event.target.value); });
 
 let editing = null;
 function edit(person) {
@@ -1542,7 +1768,9 @@ async function follow() {
       notice("offline", turnedOff && "The robot is turning off…");
       showBattery(state.battery, problems.battery);
       showDistance(state.distance);
-      showFaces(state.faces, asked, state.guide.lens);
+      faces.hear(state.faces, asked, state.guide.lens);
+      hearSelfDriving(state.self_driving, asked);
+      ball.hear(selfNews.outline, asked, state.guide.lens);
       canSee = Boolean(state.distance_seen && !problems.distance);
       if (performance.now() - stopTouched > 1500) autoStopOn = state.auto_stop;
       showAutoStop();

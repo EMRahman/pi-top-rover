@@ -70,8 +70,9 @@ To run it by hand instead, `systemctl --user stop rover` first, then
 
 Before testing on the rover, lift the wheels off the floor. Check the PIN, video,
 driving, that it stops when you let go, the camera mount, the faces, sleeping and waking,
-and **Show it on the robot**.
-Test auto-stop on the floor, away from stairs.
+and **Show it on the robot**. For self-driving, check that it finds each ball, and every way of
+stopping it, including closing the page and turning off the phone's Wi-Fi.
+Test auto-stop on the floor, away from stairs. Only then try a chase there, with someone beside it.
 
 ## Rules to keep
 
@@ -84,6 +85,11 @@ Test auto-stop on the floor, away from stairs.
 - **A stop is always obeyed, and a press that has timed out stays over.** Each press has
   its own number, sent with `/drive`. On the page, handle a key being let go before
   checking anything else, and call `letGo()` when something else takes over the keyboard.
+- **Self-driving stops for anything, and only a new press of Go starts it.** Any stop from any page, a
+  page that goes quiet, or a part that fails, hangs or is slow ends that number for good. It asks to drive
+  through `Rover.drive_itself()`, for a moment at a time: only forwards, never faster than Slow, and only with
+  Auto-stop on and a working sensor. A person always wins. New features go through `selfdrive.py`,
+  which keeps to this for all of them.
 - **Asleep means asleep.** `Rover._asleep` is checked where things happen, not only in
   `server.py`: nothing but `wake()` may turn the camera on, move the wheels or the mount,
   or make a sound. `/state` and `/frame` never count as somebody using the robot.

@@ -22,7 +22,7 @@ from unittest import mock
 
 from rover import simulator
 from rover.pin import Pin
-from rover.robot import DRIVE_TIMEOUT, Gauge
+from rover.robot import DRIVE_TIMEOUT, BusyError, Gauge
 from rover.server import make_server
 
 
@@ -1926,8 +1926,13 @@ class BrowserTest(unittest.TestCase):
         self.browser("click", "[name=ball][value={}]".format(colour))
         self.wait_for(lambda: self.self_news()["what"] == colour and self.page("ballBoxes().length"))
 
+    def is_ready(self):
+        """Would Go set it off? After any stop, the page needs a moment to choose the ball again."""
+        return "I can see the" in self.says() and self.page("ballBoxes().length") and self.self_news()["outline"]
+
     def press_go(self):
         time.sleep(max(0, getattr(self, "stopped_at", 0) + 1.05 - time.monotonic()))  # Not a second tap on Stop.
+        self.wait_for(self.is_ready)
         self.browser("click", "#go")
 
     def chase(self, colour="pink"):
@@ -1950,7 +1955,7 @@ class BrowserTest(unittest.TestCase):
     def hold_up(self, path):
         """Requests to this path wait until the page calls carryOn()."""
         self.page("""{
-            const send = window.fetch;
+            const send = window.usual = window.fetch;
             const held = new Promise(done => { window.carryOn = done; });
             window.fetch = async (to, options) => {
                 if (to !== "%s") return send(to, options);
@@ -2116,6 +2121,90 @@ class BrowserTest(unittest.TestCase):
             self.assertEqual((self.wheels(), self.self_news()["going"]), ((0, 0), False))
             time.sleep(0.02)
 
+    def test_a_stop_on_another_page_overtakes_a_go_on_its_way(self):
+        self.put_balls()
+        self.pick()
+        self.wait_for(self.is_ready)
+        self.hold_up("/self-drive/go")
+        self.browser("click", "#go")
+        self.wait_for(lambda: self.is_on_top("stop"))
+        self.rover.drive(0, 0, 0.2, "another page", 1, 1)
+        self.page("carryOn()")
+        end = time.monotonic() + 1
+        while time.monotonic() < end:
+            self.assertEqual((self.wheels(), self.self_news()["going"]), ((0, 0), False))
+            time.sleep(0.02)
+        self.wait_for(self.is_ready)  # The page looks for the ball again, and only a new press sets it off.
+        self.page("window.fetch = window.usual")
+        self.browser("click", "#go")
+        self.wait_for(lambda: self.wheels()[0] > 0)
+
+    def test_the_page_keeps_listening_while_the_answer_to_go_is_late(self):
+        """The robot refuses Go, and the page hears that this number is over before it hears why."""
+        self.put_balls()
+        self.pick()
+        self.wait_for(self.is_ready)
+        self.page("""{
+            const send = window.fetch;
+            const held = new Promise(done => { window.carryOn = done; });
+            window.fetch = async (to, options) => {
+                const reply = await send(to, options);
+                if (to === "/self-drive/go") await held;
+                return reply;
+            };
+        }""")
+        with mock.patch.object(type(self.rover.self_driving), "_not_ready", lambda _: "Somebody is driving. Let go first"):
+            number = self.self_news()["number"]
+            self.browser("click", "#go")
+            self.wait_for(lambda: self.self_news()["number"] != number)
+        self.wait_for(lambda: self.is_ready() and self.is_on_top("go"), 3, "the page stopped listening to the robot")
+        newer = self.self_news()["number"]
+        self.assertGreater(newer, number)
+        self.page("carryOn()")
+        self.wait_for(lambda: "Somebody is driving. Let go first." in self.says())  # It still says why.
+        time.sleep(0.4)
+        self.assertEqual(self.self_news()["number"], newer)  # That late answer doesn't end the new number.
+        self.assertEqual((self.wheels(), self.self_news()["going"]), ((0, 0), False))
+
+    def test_space_and_escape_overtake_a_go_from_another_page(self):
+        self.put_balls()
+        for key in (SPACE, ESCAPE):
+            with self.subTest(key=key[1]):
+                driving = self.rover.self_driving
+                number = driving.choose("pink")  # Another page, where Go is about to be pressed.
+                end = time.monotonic() + 0.6
+                while time.monotonic() < end:  # By then, this page has heard that a ball is chosen.
+                    self.assertTrue(driving.still_here(number))
+                    time.sleep(0.05)
+                self.press(key)
+                self.wait_for(lambda: not driving.still_here(number), 1)
+                self.release(key)
+                with self.assertRaisesRegex(BusyError, "too late"):
+                    driving.go(number)
+
+    def test_the_ball_is_looked_for_again_after_driving_by_hand(self):
+        self.put_balls()
+        self.pick()
+        self.press(W)
+        self.assert_drives()
+        self.wait_for(lambda: self.says() == "I'll look for the ball when you let go.")
+        self.assertIsNone(self.self_news()["number"])
+        self.release(W)
+        self.assert_stops()
+        self.wait_for(self.is_ready)
+        self.assertEqual(self.wheels(), (0, 0))
+
+    def test_closing_the_panel_while_a_ball_is_being_chosen(self):
+        self.put_balls()
+        self.hold_up("/self-drive/choose")
+        self.browser("click", "#openSelfDrive")
+        self.browser("click", "[name=ball][value=pink]")
+        self.browser("click", "#selfDone")
+        self.page("carryOn()")
+        time.sleep(DRIVE_TIMEOUT + 0.5)
+        self.assertIsNone(self.self_news()["number"])  # Nothing goes on looking,
+        self.pick()  # and it can be opened again.
+
     def test_a_quick_second_tap_on_stop_does_nothing_else(self):
         self.put_balls()
         self.addCleanup(self.browser, "size")
@@ -2139,16 +2228,19 @@ class BrowserTest(unittest.TestCase):
         for name, stop, back in stops:
             with self.subTest(name):
                 driving, there = self.rover.self_driving, threading.Event()  # Another page, which isn't told to stop.
-                number = driving.choose("pink")
+                numbers, pressed = [driving.choose("pink")], threading.Event()
 
                 def tell():
                     while not there.wait(0.1):
-                        driving.still_here(number)
+                        # Like the page: if a busy computer made it miss its turn before Go, it chooses again.
+                        if not driving.still_here(numbers[-1]) and not pressed.is_set():
+                            numbers.append(driving.choose("pink"))
 
                 threading.Thread(target=tell, daemon=True).start()
                 self.addCleanup(there.set)
                 self.wait_for(lambda: self.self_news()["outline"])
-                driving.go(number)
+                pressed.set()
+                driving.go(numbers[-1])
                 self.wait_for(lambda: self.wheels()[0] > 0 and self.is_on_top("stop"))
                 self.wait_for(lambda: self.says() == "Chasing the pink ball.")
                 stop()

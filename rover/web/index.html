@@ -1050,7 +1050,10 @@ addEventListener("keydown", event => {
       letGo();
       spaceStopped = true;
     }
-    else if (!event.repeat) spaceStopped = false;
+    else if (!event.repeat) {
+      spaceStopped = false;
+      if (selfNews.number !== null && myNumber === null) stopSelfDriving(); // As for Escape, but here Space may be pressing Go.
+    }
     if (spaceStopped) event.preventDefault();
     return;
   }
@@ -1441,6 +1444,7 @@ setInterval(async () => { // Still here. At most three at once, to leave room fo
     const reply = await post("/self-drive/still-here", { number }, 1000);
     if (reply.ok && (await reply.json()).over && myNumber === number) {
       myNumber = null; chasing = false;
+      selfAt = performance.now(); // Listen to the robot again, even if its answer to Go is still on the way.
       showSelfDriving();
     }
   } catch {}
@@ -1454,7 +1458,7 @@ $("go").addEventListener("click", async () => {
     return showSelfDriving();
   }
   letGo();
-  const number = wentWith = myNumber;
+  const number = wentWith = myNumber, pressed = performance.now();
   chasing = true;
   selfError = "";
   selfAt = Infinity;
@@ -1462,7 +1466,10 @@ $("go").addEventListener("click", async () => {
   $("stop").focus();
   let problem = "";
   try { await send("/self-drive/go", { number }, 1500); } catch (error) { problem = error.message; }
-  if (myNumber !== number) return; // It has been stopped since.
+  if (myNumber !== number) { // It is over already. Say why, unless something was pressed here since.
+    if (problem && wentWith === number && stoppedAt < pressed) { selfError = problem; showSelfDriving(); }
+    return;
+  }
   selfAt = performance.now();
   if (problem) { // It may still arrive late, so make sure that its number is over.
     stopSelfDriving();
@@ -1494,7 +1501,8 @@ function hearSelfDriving(news, asked) {
   chasing = chasing && myNumber !== null && selfNews.going;
   if (was && !robotDrives() && !selfOpen && selfNews.ended) flash(`Self-driving stopped. ${selfNews.ended.why}.`);
   // Look for the ball again, with the wheels still, unless somebody has chosen one on another page.
-  if (selfOpen && choice && myNumber === null && selfNews.number === null && sleeping === "awake"
+  // Driving by hand ends the looking, so wait until that is over.
+  if (selfOpen && choice && myNumber === null && selfNews.number === null && sleeping === "awake" && !going
     && performance.now() - choseAt > 400) choose(choice);
   showSelfDriving();
 }
@@ -1514,7 +1522,7 @@ function showSelfDriving() {
     myNumber === null ? number !== null && "Somebody has chosen a ball on another page." : problem ? `Can't go yet. ${problem}.` : says,
     myNumber !== null && !problem && warning && `${warning}.`,
   ];
-  const text = words.filter(Boolean).join(" ") || "Looking…";
+  const text = words.filter(Boolean).join(" ") || (going ? "I'll look for the ball when you let go." : "Looking…");
   if ($("selfSays").textContent !== text) $("selfSays").textContent = text; // Read aloud only when it changes.
 }
 
@@ -1528,6 +1536,7 @@ $("openSelfDrive").addEventListener("click", () => {
 });
 function closeSelfDriving() {
   if (myNumber !== null) stopSelfDriving();
+  choseAt = selfAt = performance.now(); // Take no notice of a number that is still on its way.
   selfOpen = false;
   choice = null;
   for (const button of document.querySelectorAll("[name=ball]")) button.checked = false;

@@ -33,16 +33,20 @@ class Page:
         self.driving = test.rover.self_driving
         self.open = True
         self.over = False
+        self.again = go and what  # Until Go. If a busy computer makes it miss its turn, it chooses again, as the page does.
         self.number = self.driving.choose(what)
         threading.Thread(target=self._tell, daemon=True).start()
         test.addCleanup(self.close)
         if go:
             test.wait_for(lambda: test.news()["outline"], message="it didn't see the ball")
+            self.again = None
             self.go()
 
     def _tell(self):
         while self.open:
             self.over = not self.driving.still_here(self.number)
+            if self.over and self.again:
+                self.number = self.driving.choose(self.again)
             time.sleep(0.1)
 
     def go(self):
@@ -277,12 +281,32 @@ class StopTest(RoomTest):
         self.assert_ends(page, "driving controls")
 
     def test_go_is_refused_while_somebody_is_driving(self):
-        page = Page(self, go=False)
-        self.wait_for(lambda: self.news()["outline"])
         self.rover.drive(1, 0, 0.2, "somebody", 1, 1)
+        page = Page(self, go=False)
         with self.assertRaisesRegex(BusyError, "Somebody is driving"):
             page.go()
         self.assertFalse(self.news()["going"])
+
+    def test_a_person_overtakes_a_go_that_is_still_on_its_way(self):
+        def stop():
+            self.rover.drive(0, 0, 0.2, "somebody", 9, 9)
+
+        def drive_a_little():
+            self.rover.drive(0, 1, 0.2, "somebody", 10, 10)
+            time.sleep(DRIVE_TIMEOUT + 0.1)  # Their connection drops, so no stop comes.
+            self.wait_for(self.rover._wheels_stopped)
+
+        def late_press():
+            self.assertFalse(self.rover.drive(0, 1, 0.2, "somebody", 11, 10))
+
+        for name, press in (("a stop", stop), ("driving", drive_a_little), ("a press that is over", late_press)):
+            with self.subTest(name):
+                page = Page(self, go=False)
+                self.wait_for(lambda: self.news()["outline"])  # Everything is ready for Go.
+                press()
+                with self.assertRaisesRegex(BusyError, "stopped, or came too late"):
+                    page.go()
+                self.assert_stays_still(page)
 
     def test_sleep_ends_it_and_waking_does_not_bring_it_back(self):
         page = self.chase()

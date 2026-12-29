@@ -236,7 +236,8 @@ legs and curtains. Keep pets and small children out of its way.
 
 1. Put a ball on the floor in front of the robot, up to about 1.5 metres away.
 2. Press **Self-driving** and choose **Pink**, **Blue** or **Green**. The wheels stay still. If the
-   robot sees the ball, there is a white ring round it on the picture.
+   robot sees the ball, there is a white ring round it on the picture. If you drive by hand, the ring
+   goes away until you let go.
 3. Press **Go**. The robot turns to the ball, drives to it slowly, and stops just in front of it. That
    is about 20 to 25 cm away, as near as **Auto-stop** lets it. If the ball rolls away, it goes
    after it again.

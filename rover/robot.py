@@ -289,11 +289,11 @@ class Rover:
         press sets the robot off again. A stop is always obeyed.
 
         This is for a person, who always wins: any of these, even one that is ignored, ends self-driving.
+        That is so even before Go, as somebody may have pressed it already, and it may still be on its way.
         """
         wanted = (clamp(y, 1) * speed, -clamp(x, 1) * speed * TURN_SCALE)
         with self._lock:
-            if self._drives_itself():
-                self._end_self_driving("Somebody used the driving controls")
+            self._end_self_driving("Somebody used the driving controls")
             if client not in self._pages and len(self._pages) >= 50:
                 self._pages.pop(next(iter(self._pages)))
             page = self._pages.setdefault(client, {"seq": -1, "press": -1, "until": 0.0})

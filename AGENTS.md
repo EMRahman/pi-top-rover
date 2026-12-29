@@ -85,8 +85,8 @@ Test auto-stop on the floor, away from stairs. Only then try a chase there, with
 - **A stop is always obeyed, and a press that has timed out stays over.** Each press has
   its own number, sent with `/drive`. On the page, handle a key being let go before
   checking anything else, and call `letGo()` when something else takes over the keyboard.
-- **Self-driving stops for anything, and only a new press of Go starts it.** Any stop from any page, a
-  page that goes quiet, or a part that fails, hangs or is slow ends that number for good. It asks to drive
+- **Self-driving stops for anything, and only a new press of Go starts it.** Any stop from any page
+  (even before Go, which may be on its way), a page that goes quiet, or a part that fails, hangs or is slow ends that number for good. It asks to drive
   through `Rover.drive_itself()`, for a moment at a time: only forwards, never faster than Slow, and only with
   Auto-stop on and a working sensor. A person always wins. New features go through `selfdrive.py`,
   which keeps to this for all of them.
